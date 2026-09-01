@@ -35,8 +35,9 @@ async def cleanup_background_task():
                 # Delete old document chunks
                 chunks_deleted = db.query(DocumentChunk).filter(DocumentChunk.created_at < cutoff).delete()
                 
-                # Decay old semantic facts instead of hard-deleting by timestamp
-                facts = db.query(SemanticFact).all()
+                # Decay old semantic facts instead of hard-deleting by timestamp.
+                # Pinned facts are exempt — pinning is the user's explicit "don't forget this".
+                facts = db.query(SemanticFact).filter(SemanticFact.pinned.isnot(True)).all()
                 decay_count = 0
                 delete_count = 0
                 now = datetime.utcnow()

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { signOut, useSession } from "next-auth/react";
 import {
@@ -10,6 +10,7 @@ import {
   deleteAccount,
   clearAllMemory,
   exportUserData,
+  importUserData,
   type ModelInfo,
   type TokenStat,
   type UserProfile,
@@ -660,6 +661,30 @@ function PrivacySection() {
   const [exporting, setExporting] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [cleared, setCleared] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const importFileRef = useRef<HTMLInputElement>(null);
+
+  const handleImport = async (file: File | undefined) => {
+    if (!file) return;
+    if (!window.confirm("Import this file into your account? Existing data stays untouched — this only adds.")) {
+      if (importFileRef.current) importFileRef.current.value = "";
+      return;
+    }
+    setImporting(true);
+    try {
+      const summary = await importUserData(file);
+      window.alert(
+        `Imported ${summary.projects} projects, ${summary.chats} chats (${summary.messages} messages), ` +
+        `${summary.semantic_facts} facts, ${summary.procedural_workflows} workflows.`
+      );
+    } catch (e) {
+      console.error(e);
+      window.alert("Couldn't import that file. Please check it's an Ember export and try again.");
+    } finally {
+      setImporting(false);
+      if (importFileRef.current) importFileRef.current.value = "";
+    }
+  };
 
   const handleExport = async () => {
     setExporting(true);
@@ -709,6 +734,18 @@ function PrivacySection() {
       <Row label="Export your data" hint="Download everything Ember remembers as a file.">
         <DangerButton onClick={handleExport} disabled={exporting}>
           {exporting ? "Exporting…" : "Export"}
+        </DangerButton>
+      </Row>
+      <Row label="Import your data" hint="Restore from a previous export. Only adds — never replaces.">
+        <input
+          ref={importFileRef}
+          type="file"
+          accept="application/json"
+          className="hidden"
+          onChange={(e) => handleImport(e.target.files?.[0])}
+        />
+        <DangerButton onClick={() => importFileRef.current?.click()} disabled={importing}>
+          {importing ? "Importing…" : "Import"}
         </DangerButton>
       </Row>
       <Row label="Clear all memory" hint={cleared ? "Cleared." : "Permanently forget every stored memory. This cannot be undone."}>

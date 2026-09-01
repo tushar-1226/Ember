@@ -256,7 +256,7 @@ export default function EmberCodePage() {
   const [streaming, setStreaming] = useState(false);
   const [tool, setTool] = useState<string | null>(null);
   const [models, setModels] = useState<ModelInfo[]>([]);
-  const [model, setModel] = useState<ModelKey>("glm");
+  const [model, setModel] = useState<ModelKey>("nemotron");
   const [threadId, setThreadId] = useState("");
   const [sessions, setSessions] = useState<Session[]>([]);
   const [activeSession, setActiveSession] = useState("");

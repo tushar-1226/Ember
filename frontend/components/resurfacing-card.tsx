@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   getPendingResurfacing,
@@ -17,18 +17,32 @@ import {
 export function ResurfacingCard() {
   const [nudge, setNudge] = useState<Resurfacing | null>(null);
   const [leaving, setLeaving] = useState(false);
+  const hasNudgeRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
-    getPendingResurfacing()
-      .then((r) => {
-        if (!cancelled) setNudge(r.nudge);
-      })
-      .catch(() => {
-        /* backend down or nothing to surface — stay quiet */
-      });
+    function poll() {
+      // Don't clobber a nudge the user is currently looking at.
+      if (hasNudgeRef.current) return;
+      getPendingResurfacing()
+        .then((r) => {
+          if (!cancelled) {
+            hasNudgeRef.current = !!r.nudge;
+            setNudge(r.nudge);
+          }
+        })
+        .catch(() => {
+          /* backend down or nothing to surface — stay quiet */
+        });
+    }
+    poll();
+    // The backend now pre-generates nudges in the background, so a new one
+    // can appear while the tab is already open — check in periodically
+    // rather than only ever fetching once on mount.
+    const interval = setInterval(poll, 3 * 60 * 1000);
     return () => {
       cancelled = true;
+      clearInterval(interval);
     };
   }, []);
 
@@ -41,7 +55,10 @@ export function ResurfacingCard() {
       /* best-effort; dismiss regardless */
     }
     // Let the exit animation play before unmounting.
-    setTimeout(() => setNudge(null), 450);
+    setTimeout(() => {
+      hasNudgeRef.current = false;
+      setNudge(null);
+    }, 450);
   }
 
   const actions: { label: string; reaction: ResurfacingReaction }[] = [

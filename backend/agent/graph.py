@@ -40,7 +40,7 @@ scrape_tool = Tool(
     func=scrape_url,
 )
 tools.append(scrape_tool)
-print("✅ URL Scraping tool enabled")
+print(" URL Scraping tool enabled")
 
 def generate_image(prompt: str) -> str:
     """Generate an image based on a prompt. Use this when the user asks you to create or generate a picture or image."""
@@ -51,7 +51,7 @@ def generate_image(prompt: str) -> str:
     # NVIDIA serves hosted image models on the genai host (NOT /v1/images/generations).
     model = os.getenv("IMAGE_MODEL") or os.getenv("NVIDIA_MODEL", "black-forest-labs/flux.1-dev")
     if not api_key:
-        return "⚠️ Image generation is unavailable — no NVIDIA API key is configured."
+        return " Image generation is unavailable — no NVIDIA API key is configured."
 
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -73,14 +73,14 @@ def generate_image(prompt: str) -> str:
                 return f"![Generated Image](data:image/jpeg;base64,{arts[0]['base64']})"
             if data.get("data") and data["data"][0].get("b64_json"):
                 return f"![Generated Image](data:image/png;base64,{data['data'][0]['b64_json']})"
-            return "⚠️ The image service returned an unexpected response."
+            return " The image service returned an unexpected response."
 
         return (
-            f"⚠️ Image generation failed (HTTP {resp.status_code}) for model `{model}`. "
+            f" Image generation failed (HTTP {resp.status_code}) for model `{model}`. "
             f"{str(resp.text)[:180]}"
         )
     except Exception as e:
-        return f"⚠️ Couldn't reach the image service: {e}"
+        return f" Couldn't reach the image service: {e}"
 
 image_tool = Tool(
     name="generate_image",
@@ -88,24 +88,34 @@ image_tool = Tool(
     func=generate_image,
 )
 tools.append(image_tool)
-print("✅ Image Generation tool enabled")
+print(" Image Generation tool enabled")
 
 if _serper_key and _serper_key != "missing_key":
     search = GoogleSerperAPIWrapper(serper_api_key=_serper_key)
+
+    def google_search(query: str) -> str:
+        """Search Google for recent results."""
+        try:
+            return search.run(query)
+        except Exception as e:
+            # A bad/expired Serper key or a rate limit shouldn't kill the whole
+            # chat turn — let the model carry on without search results.
+            return f"Search unavailable right now ({e}). Answer from what you already know."
+
     search_tool = Tool(
         name="google_search",
         description="Search Google for recent results.",
-        func=search.run,
+        func=google_search,
     )
     tools.append(search_tool)
-    print("✅ Google Search tool enabled")
+    print(" Google Search tool enabled")
 else:
-    print("⚠️  SERPER_API_KEY not set — web search disabled")
+    print(" SERPER_API_KEY not set — web search disabled")
 
 # --- Ember Code: filesystem + shell tools, scoped to a per-session workspace ---
 from agent.coding_tools import CODING_TOOLS
 tools.extend(CODING_TOOLS)
-print("✅ Ember Code tools enabled (read/write/edit/list/run)")
+print(" Ember Code tools enabled (read/write/edit/list/run)")
 
 tool_node = ToolNode(tools) if tools else None
 
@@ -134,7 +144,7 @@ def _build_llm(spec: dict):
 
 
 def call_model(state: State, config: RunnableConfig):
-    from agent.models import get_model, get_model as _gm, DEFAULT_MODEL_KEY
+    from agent.models import get_model, model_keys, DEFAULT_MODEL_KEY
 
     model_key = config.get("configurable", {}).get("model_key", DEFAULT_MODEL_KEY)
     spec = get_model(model_key)
@@ -146,13 +156,15 @@ def call_model(state: State, config: RunnableConfig):
     # --- MEMORY RETRIEVAL (RAG) ---
     # Extract the latest user message to use as the search query
     memory_context = ""
+    memories: list = []
+    user_id = config.get("configurable", {}).get("user_id")
     try:
         user_messages = [m for m in state["messages"] if m.type == "human"]
-        if user_messages:
+        if user_messages and user_id:
             latest_query = user_messages[-1].content
             if isinstance(latest_query, str) and len(latest_query) > 5:
                 from agent.memory import MemoryStore
-                memories = MemoryStore.search_memories(latest_query, top_k=5)
+                memories = MemoryStore.search_memories(latest_query, user_id=user_id, top_k=5)
                 if memories:
                     memory_lines = []
                     for i, mem in enumerate(memories, 1):
@@ -167,15 +179,27 @@ def call_model(state: State, config: RunnableConfig):
                         + "Do not mention the memory system to the user unless asked.\n"
                     )
     except Exception as e:
-        print(f"⚠️  Memory retrieval failed (non-fatal): {e}")
+        print(f"  Memory retrieval failed (non-fatal): {e}")
     
+    # Exclude web tools up front so both the tool description below and the
+    # actual binding agree on what's available — telling the model a disabled
+    # tool exists just invites it to call it anyway and get a dead result.
+    enable_web_search = config.get("configurable", {}).get("enable_web_search", True)
+    active_tools = tools if enable_web_search else [t for t in tools if t.name not in ["google_search", "scrape_url"]]
+    web_tools_line = (
+        "You have access to tools: web search (google_search), URL scraping (scrape_url), and image generation (generate_image). "
+        "If the user asks for current events or facts you're unsure about, use google_search. "
+        "If the user shares a URL or asks you to read a webpage, use scrape_url. "
+        if enable_web_search else
+        "You have access to image generation (generate_image). Web search and URL scraping are turned off for this message — "
+        "answer from what you already know instead of claiming to search or browse. "
+    )
+
     # We prepend a system message instructing the agent on its persona
     system_msg = SystemMessage(
         content="You are Ember AI, an advanced agentic AI system with a multi-layer memory architecture. "
                 "You assist the user with tasks and can draw on episodic, semantic, and procedural memories. "
-                "You have access to tools: web search (google_search), URL scraping (scrape_url), and image generation (generate_image). "
-                "If the user asks for current events or facts you're unsure about, use google_search. "
-                "If the user shares a URL or asks you to read a webpage, use scrape_url. "
+                + web_tools_line +
                 "If the user asks to generate, create, or draw an image/picture, use generate_image and output the resulting markdown exactly as returned by the tool. "
                 "For coding tasks you have a sandboxed project workspace and these tools: list_dir, read_file, write_file, edit_file, and run_command. "
                 "Always list_dir and read_file to understand the current state before writing or editing. "
@@ -194,22 +218,49 @@ def call_model(state: State, config: RunnableConfig):
     messages = [system_msg] + state["messages"]
 
     # Bind the tools to the LLM so it knows they are available
-    enable_web_search = config.get("configurable", {}).get("enable_web_search", True)
-    active_tools = tools if enable_web_search else [t for t in tools if t.name not in ["google_search", "scrape_url"]]
     llm_with_tools = llm.bind_tools(active_tools)
 
     try:
         response = llm_with_tools.invoke(messages)
     except Exception as e:
-        # A model id the account can't access shouldn't break the chat — fall back
-        # to the reliable default so the user still gets a reply.
-        print(f"⚠️  Model '{model_key}' failed ({e}); falling back to '{DEFAULT_MODEL_KEY}'.")
-        fallback = _gm(DEFAULT_MODEL_KEY)
-        response = _build_llm(fallback).bind_tools(active_tools).invoke(messages)
+        # A model that's down/overloaded/EOL'd shouldn't break the chat —
+        # fall back to a *different* model so the user still gets a reply.
+        # NIM model availability has repeatedly shifted within a single day
+        # (a whole publisher's model family has gone EOL in one pass before),
+        # so a single hardcoded fallback target can itself already be dead —
+        # walk every other registered model instead of guessing one.
+        last_error = e
+        response = None
+        tried = [model_key]
+        candidates = [k for k in model_keys() if k != model_key]
+        # Try the configured default first (usually the most reliable), then
+        # whatever's left, so behavior stays predictable in the common case.
+        candidates.sort(key=lambda k: k != DEFAULT_MODEL_KEY)
+        for fallback_key in candidates:
+            try:
+                print(f"  Model '{tried[-1]}' failed ({last_error}); trying '{fallback_key}'.")
+                fallback = get_model(fallback_key)
+                response = _build_llm(fallback).bind_tools(active_tools).invoke(messages)
+                break
+            except Exception as fallback_error:
+                last_error = fallback_error
+                tried.append(fallback_key)
+        if response is None:
+            print(f"  All models failed (tried {tried}); giving up on this reply.")
+            raise last_error
+
+    # Carry the retrieved memories along on the response so `/chat/stream`
+    # can surface "why I know this" provenance chips without redoing the
+    # search — response_metadata is a plain dict already on every BaseMessage.
+    if memories:
+        response.response_metadata["used_memories"] = memories
+
     return {"messages": [response]}
 
 def should_continue(state: State):
     messages = state["messages"]
+    if not messages:
+        return END
     last_message = messages[-1]
     # If the LLM makes a tool call and we have tools, route to tools node
     if tools and hasattr(last_message, 'tool_calls') and last_message.tool_calls:

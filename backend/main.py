@@ -42,6 +42,14 @@ async def lifespan(app: FastAPI):
     from agent.cleanup import cleanup_background_task
     app.state.cleanup_task = asyncio.create_task(cleanup_background_task())
 
+    # Pre-generate proactive resurfacing nudges so one's ready before the user asks
+    from agent.resurfacing import resurfacing_background_task
+    app.state.resurfacing_task = asyncio.create_task(resurfacing_background_task())
+
+    # Weekly digest: synthesize consolidated patterns across the week
+    from agent.reflection import weekly_reflection_background_task
+    app.state.reflection_task = asyncio.create_task(weekly_reflection_background_task())
+
     # Initialize async pool and checkpointer
     app.state.pool = AsyncConnectionPool(conninfo=POSTGRES_URL, max_size=20, kwargs={"autocommit": True}, open=False)
     await app.state.pool.open()
@@ -254,7 +262,13 @@ async def get_chat_history(session_id: str, user_id: str = Depends(get_current_u
     with SessionLocal() as db:
         _assert_owns_thread(db, session_id, user_id)
         messages = db.query(ChatMessage).filter(ChatMessage.session_id == session_id).order_by(ChatMessage.timestamp.asc()).all()
-        return [{"id": m.id, "role": m.role, "content": m.content, "timestamp": m.timestamp.isoformat()} for m in messages]
+        return [
+            {
+                "id": m.id, "role": m.role, "content": m.content, "timestamp": m.timestamp.isoformat(),
+                "used_memories": m.used_memory_ids,
+            }
+            for m in messages
+        ]
 
 @app.delete("/chats/{session_id}")
 async def delete_chat(session_id: str, user_id: str = Depends(get_current_user)):
@@ -459,8 +473,8 @@ async def get_chat_suggestions(thread_id: str, user_id: str = Depends(get_curren
         import json
         import re
         llm = ChatOpenAI(
-            model=os.getenv("MISTRAL_MODEL", "mistralai/mistral-medium-3.5-128b"),
-            api_key=os.getenv("MISTRAL_API_KEY"),
+            model=os.getenv("NEMOTRON_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
+            api_key=os.getenv("NEMOTRON_API_KEY"),
             base_url="https://integrate.api.nvidia.com/v1",
             temperature=0.3
         )
@@ -629,7 +643,7 @@ async def get_dashboard_analytics(user_id: str = Depends(get_current_user)):
 
 @app.post("/chat/stream")
 async def chat_stream(request: Request, body: ChatRequest, user_id: str = Depends(get_current_user)):
-    config = {"configurable": {"thread_id": body.thread_id, "model_key": body.model_key, "enable_web_search": body.enable_web_search}}
+    config = {"configurable": {"thread_id": body.thread_id, "model_key": body.model_key, "enable_web_search": body.enable_web_search, "user_id": user_id}}
 
     # Point Ember Code's file/shell tools at this session's sandboxed workspace.
     from agent.coding_tools import set_workspace
@@ -644,7 +658,7 @@ async def chat_stream(request: Request, body: ChatRequest, user_id: str = Depend
         # Spawn background task for memory extraction (with error logging)
         async def _safe_extract():
             try:
-                await extract_memories_background(body.message, user_id)
+                await extract_memories_background(body.message, user_id, thread_id=body.thread_id)
             except Exception as e:
                 print(f"⚠️  Background memory extraction failed: {e}")
         asyncio.create_task(_safe_extract())
@@ -666,6 +680,7 @@ async def chat_stream(request: Request, body: ChatRequest, user_id: str = Depend
         tokens_out_approx = 0
         tokens_in_approx = len(body.message.split()) * 1.3
         assistant_content = ""
+        used_memories = []
 
         # Image model: it can't hold a conversation, so route the prompt straight
         # to image generation and stream back the resulting markdown image.
@@ -737,18 +752,38 @@ async def chat_stream(request: Request, body: ChatRequest, user_id: str = Depend
                         um = output.usage_metadata
                         tokens_in_approx = um.get('input_tokens', tokens_in_approx)
                         tokens_out_approx = um.get('output_tokens', tokens_out_approx)
+                    # Which memories (if any) the agent drew on for this reply —
+                    # attached by call_model, carried through response_metadata.
+                    meta = getattr(output, "response_metadata", None) or {}
+                    if meta.get("used_memories"):
+                        used_memories = meta["used_memories"]
                     # If we didn't stream anything, send the final output
                     if not assistant_content and output.content:
                         content_str = output.content if isinstance(output.content, str) else str(output.content)
                         if content_str and content_str != "[]":
                             assistant_content = content_str
                             yield {"data": json.dumps({"text": content_str})}
-            
+
+            # Trimmed, JSON-safe provenance snapshot — a fixed record of what
+            # was true when this reply was generated, not a live pointer (so
+            # it stays accurate even if the underlying memory later changes
+            # or is forgotten).
+            provenance = [
+                {"id": m["id"], "memory_type": m["memory_type"], "content": m["content"], "timestamp": m.get("timestamp")}
+                for m in used_memories
+            ] if used_memories else None
+
+            if provenance:
+                yield {"data": json.dumps({"memory_used": provenance})}
+
             yield {"data": json.dumps({"done": True, "tokens_in": int(tokens_in_approx), "tokens_out": int(tokens_out_approx)})}
 
             if not body.temporary:
                 with SessionLocal() as db:
-                    ast_msg = ChatMessage(id=str(uuid.uuid4()), session_id=body.thread_id, role="assistant", content=assistant_content)
+                    ast_msg = ChatMessage(
+                        id=str(uuid.uuid4()), session_id=body.thread_id, role="assistant", content=assistant_content,
+                        used_memory_ids=provenance,
+                    )
                     db.add(ast_msg)
 
                     usage = TokenUsage(
@@ -783,6 +818,18 @@ async def search_memories(q: str, top_k: int = 5, user_id: str = Depends(get_cur
     """Semantic search across this user's stored memories."""
     results = MemoryStore.search_memories(q, user_id=user_id, top_k=top_k)
     return results
+
+@app.get("/memory/lab")
+async def memory_lab(q: str, top_k: int = 5, user_id: str = Depends(get_current_user)):
+    """Compare naive similarity-only retrieval against a confidence+recency
+    weighted re-ranking, so retrieval quality is something you can actually
+    look at instead of just claim."""
+    naive = MemoryStore.search_memories(q, user_id=user_id, top_k=top_k)
+    weighted = MemoryStore.search_memories_weighted(q, user_id=user_id, top_k=top_k)
+    return {
+        "naive": [{"content": m["content"], "score": m["similarity"], "confidence": m["confidence"]} for m in naive],
+        "weighted": [{"content": m["content"], "score": m["score"], "confidence": m["confidence"]} for m in weighted],
+    }
 
 @app.get("/memory/stats")
 async def get_memory_stats(user_id: str = Depends(get_current_user)):
@@ -843,11 +890,16 @@ async def get_memory_graph(user_id: str = Depends(get_current_user)):
         return {"nodes": nodes, "links": links}
 
 @app.get("/memory/facts")
-async def list_semantic_facts(skip: int = 0, limit: int = 100, user_id: str = Depends(get_current_user)):
-    """List semantic facts for the dashboard."""
+async def list_semantic_facts(skip: int = 0, limit: int = 100, session_id: Optional[str] = None, user_id: str = Depends(get_current_user)):
+    """List semantic facts for the dashboard. Pass `session_id` to scope to
+    facts noticed during one specific conversation (used by the "what Ember
+    is noticing" strip)."""
     from database import SemanticFact
     with SessionLocal() as db:
-        facts = db.query(SemanticFact).filter(SemanticFact.user_id == user_id).order_by(SemanticFact.timestamp.desc()).offset(skip).limit(limit).all()
+        query = db.query(SemanticFact).filter(SemanticFact.user_id == user_id)
+        if session_id:
+            query = query.filter(SemanticFact.session_id == session_id)
+        facts = query.order_by(SemanticFact.timestamp.desc()).offset(skip).limit(limit).all()
         return [
             {
                 "id": f.id,
@@ -857,7 +909,8 @@ async def list_semantic_facts(skip: int = 0, limit: int = 100, user_id: str = De
                 "confidence": f.confidence,
                 "strength": f.strength,
                 "last_accessed": f.last_accessed.isoformat() if f.last_accessed else None,
-                "timestamp": f.timestamp.isoformat() if f.timestamp else None
+                "timestamp": f.timestamp.isoformat() if f.timestamp else None,
+                "pinned": bool(f.pinned)
             }
             for f in facts
         ]
@@ -882,6 +935,75 @@ async def delete_semantic_fact(fact_id: str, user_id: str = Depends(get_current_
         if not deleted:
             raise HTTPException(status_code=404, detail="Memory not found.")
         db.query(MemoryEmbedding).filter(MemoryEmbedding.memory_id == fact_id).delete()
+        db.commit()
+    return {"status": "success"}
+
+class PinRequest(BaseModel):
+    pinned: bool
+
+@app.post("/memory/facts/{fact_id}/pin")
+async def pin_semantic_fact(fact_id: str, payload: PinRequest, user_id: str = Depends(get_current_user)):
+    """Pin/unpin a memory. Pinned memories are skipped by the decay sweep."""
+    from database import SemanticFact
+    with SessionLocal() as db:
+        fact = db.query(SemanticFact).filter(SemanticFact.id == fact_id, SemanticFact.user_id == user_id).first()
+        if not fact:
+            raise HTTPException(status_code=404, detail="Memory not found.")
+        fact.pinned = payload.pinned
+        db.commit()
+    return {"status": "success", "pinned": payload.pinned}
+
+FADING_THRESHOLD = 0.3
+
+@app.get("/memory/fading")
+async def list_fading_memories(user_id: str = Depends(get_current_user)):
+    """Memories quietly weakening — not yet gone, worth a deliberate keep/release
+    instead of letting the decay sweep silently prune them."""
+    from database import SemanticFact
+    from sqlalchemy import or_
+    with SessionLocal() as db:
+        facts = (
+            db.query(SemanticFact)
+            .filter(
+                SemanticFact.user_id == user_id,
+                SemanticFact.pinned.isnot(True),
+                or_(SemanticFact.confidence < FADING_THRESHOLD, SemanticFact.strength < FADING_THRESHOLD),
+            )
+            .order_by(SemanticFact.last_accessed.asc())
+            .all()
+        )
+        return [
+            {
+                "id": f.id,
+                "fact": f.fact,
+                "category": f.category,
+                "entity": f.entity,
+                "confidence": f.confidence,
+                "strength": f.strength,
+                "last_accessed": f.last_accessed.isoformat() if f.last_accessed else None,
+                "timestamp": f.timestamp.isoformat() if f.timestamp else None,
+                "pinned": bool(f.pinned)
+            }
+            for f in facts
+        ]
+
+@app.post("/memory/facts/{fact_id}/keep")
+async def keep_fading_memory(fact_id: str, user_id: str = Depends(get_current_user)):
+    """A one-time reinforcement, not a permanent exemption like pinning —
+    resets the decay clock because the user said 'not yet, this still matters'.
+    Mirrors agent/resurfacing.py's react() 'helpful' reinforcement."""
+    from database import SemanticFact
+    with SessionLocal() as db:
+        fact = db.query(SemanticFact).filter(SemanticFact.id == fact_id, SemanticFact.user_id == user_id).first()
+        if not fact:
+            raise HTTPException(status_code=404, detail="Memory not found.")
+        now = datetime.utcnow()
+        # Clear the fading threshold with real margin — "keep" should reliably
+        # resolve the review, not leave it teetering right back into the list.
+        fact.confidence = min(1.0, max((fact.confidence or 0.5) + 0.15, FADING_THRESHOLD + 0.2))
+        fact.strength = min(1.0, max((fact.strength or 0.5) + 0.15, FADING_THRESHOLD + 0.2))
+        fact.last_accessed = now
+        fact.timestamp = now
         db.commit()
     return {"status": "success"}
 
@@ -963,6 +1085,25 @@ async def resurfacing_react(event_id: str, body: ResurfacingReactRequest, user_i
     return resurfacing.react(event_id, body.reaction, user_id)
 
 
+# ---- Weekly Reflection (the digest that shows consolidation across a week) ----
+from agent import reflection as reflection_module
+
+
+@app.get("/reflection/latest")
+async def reflection_latest(user_id: str = Depends(get_current_user)):
+    """This user's most recent weekly digest, or {"reflection": null} if none yet."""
+    return {"reflection": reflection_module.get_latest(user_id)}
+
+
+@app.post("/reflection/generate")
+async def reflection_generate(user_id: str = Depends(get_current_user)):
+    """Manually generate this week's reflection now (for testing, or an
+    explicit "reflect on my week" action) rather than waiting for the
+    hourly background sweep."""
+    reflection = await reflection_module.generate_weekly_reflection(user_id)
+    return {"reflection": reflection}
+
+
 # ---- PDF Export ----
 class PdfExportRequest(BaseModel):
     title: str = "Ember conversation"
@@ -998,6 +1139,7 @@ async def export_user_data(user_id: str = Depends(get_current_user)):
                 {
                     "id": s.id,
                     "title": s.title,
+                    "project_id": s.project_id,
                     "messages": [
                         {"role": m.role, "content": m.content, "timestamp": m.timestamp.isoformat() if m.timestamp else None}
                         for m in messages if m.session_id == s.id
@@ -1020,6 +1162,97 @@ async def export_user_data(user_id: str = Depends(get_current_user)):
         media_type="application/json",
         headers={"Content-Disposition": 'attachment; filename="ember-data-export.json"'},
     )
+
+
+class ImportMessage(BaseModel):
+    role: str
+    content: str
+    timestamp: Optional[str] = None
+
+class ImportChat(BaseModel):
+    id: Optional[str] = None
+    title: Optional[str] = "Imported chat"
+    project_id: Optional[str] = None
+    messages: list[ImportMessage] = []
+
+class ImportProject(BaseModel):
+    id: Optional[str] = None
+    title: str
+    description: Optional[str] = ""
+    instructions: Optional[str] = ""
+
+class ImportFact(BaseModel):
+    fact: str
+    category: Optional[str] = ""
+    entity: Optional[str] = ""
+    confidence: Optional[float] = 1.0
+
+class ImportWorkflow(BaseModel):
+    name: str
+    description: Optional[str] = ""
+    steps: list[str] = []
+    confidence: Optional[float] = 1.0
+
+class ImportBundle(BaseModel):
+    projects: list[ImportProject] = []
+    chats: list[ImportChat] = []
+    semantic_facts: list[ImportFact] = []
+    procedural_workflows: list[ImportWorkflow] = []
+
+
+@app.post("/import/data")
+async def import_user_data(bundle: ImportBundle, user_id: str = Depends(get_current_user)):
+    """Replay a previously-exported bundle back into this account — for
+    restoring after switching devices, not a destructive replace. Always
+    mints fresh ids and writes under the importing user; never trusts the
+    bundle's own account/user info. Additive only: existing data is never
+    touched. Known limitation: semantic facts dedupe for free via
+    MemoryStore.add_semantic, but chats/projects don't, so importing the
+    same file twice will duplicate chats/projects (not facts)."""
+    project_id_map: dict[str, str] = {}
+    imported = {"projects": 0, "chats": 0, "messages": 0, "semantic_facts": 0, "procedural_workflows": 0}
+
+    with SessionLocal() as db:
+        for p in bundle.projects:
+            new_id = f"p-{uuid.uuid4().hex[:8]}"
+            if p.id:
+                project_id_map[p.id] = new_id
+            db.add(Project(
+                id=new_id, user_id=user_id, title=p.title or "Imported project",
+                description=p.description or "", instructions=p.instructions or "",
+            ))
+            imported["projects"] += 1
+
+        for c in bundle.chats:
+            new_session_id = f"c-{uuid.uuid4().hex[:8]}"
+            new_project_id = project_id_map.get(c.project_id) if c.project_id else None
+            db.add(ChatSession(id=new_session_id, user_id=user_id, title=c.title or "Imported chat", project_id=new_project_id))
+            for m in c.messages:
+                ts = None
+                if m.timestamp:
+                    try:
+                        ts = datetime.fromisoformat(m.timestamp)
+                    except ValueError:
+                        ts = None
+                db.add(ChatMessage(
+                    id=str(uuid.uuid4()), session_id=new_session_id, role=m.role, content=m.content,
+                    timestamp=ts or datetime.utcnow(),
+                ))
+                imported["messages"] += 1
+            imported["chats"] += 1
+
+        db.commit()
+
+    for f in bundle.semantic_facts:
+        MemoryStore.add_semantic(f.fact, f.category or "", f.entity or "", user_id=user_id, confidence=f.confidence or 1.0)
+        imported["semantic_facts"] += 1
+
+    for w in bundle.procedural_workflows:
+        MemoryStore.add_procedural(w.name, w.description or "", w.steps or [], user_id=user_id, confidence=w.confidence or 1.0)
+        imported["procedural_workflows"] += 1
+
+    return {"status": "success", "imported": imported}
+
 
 @app.post("/export/pdf")
 async def export_pdf(req: PdfExportRequest, user_id: str = Depends(get_current_user)):

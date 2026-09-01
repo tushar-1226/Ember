@@ -25,14 +25,17 @@ class MemoryExtractionResult(BaseModel):
     procedural_workflows: List[ProceduralExtraction] = Field(description="List of extracted procedural workflows.", default_factory=list)
     user_profile: UserProfileExtraction = Field(description="Assessment of the user's conversational profile.", default_factory=UserProfileExtraction)
 
-async def extract_memories_background(message: str, user_id: str):
+async def extract_memories_background(message: str, user_id: str, thread_id: str = None):
     """
     Background task to extract memories from a user message and store them in the database.
+    `thread_id` (the chat session this message came from) is stashed on each
+    extracted fact/workflow so the frontend can ask "what got noticed from
+    *this* conversation" instead of guessing from timestamps.
     """
     try:
         llm = ChatOpenAI(
-            model=os.getenv("MISTRAL_MODEL", "mistralai/mistral-medium-3.5-128b"),
-            api_key=os.getenv("MISTRAL_API_KEY"),
+            model=os.getenv("NEMOTRON_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
+            api_key=os.getenv("NEMOTRON_API_KEY"),
             base_url="https://integrate.api.nvidia.com/v1",
             temperature=0.0
         )
@@ -64,9 +67,9 @@ async def extract_memories_background(message: str, user_id: str):
         result = MemoryExtractionResult(**data)
         
         for fact in result.semantic_facts:
-            MemoryStore.add_semantic(fact.fact, fact.category, fact.entity, user_id=user_id)
+            MemoryStore.add_semantic(fact.fact, fact.category, fact.entity, user_id=user_id, session_id=thread_id)
         for workflow in result.procedural_workflows:
-            MemoryStore.add_procedural(workflow.name, workflow.description, workflow.steps, user_id=user_id)
+            MemoryStore.add_procedural(workflow.name, workflow.description, workflow.steps, user_id=user_id, session_id=thread_id)
 
         # Update user profile
         from database import SessionLocal, UserProfile

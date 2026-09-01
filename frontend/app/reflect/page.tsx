@@ -14,10 +14,12 @@ import {
   deleteChat,
   uploadFile,
   exportChatPdf,
+  getMemoryFacts,
   type ModelKey,
   type ModelInfo,
   type ChatSummary,
   type UploadedAttachment,
+  type UsedMemory,
 } from "@/lib/api";
 
 // One line per hour (index = local hour 0–23), tuned to the time of day.
@@ -54,11 +56,19 @@ function promptForNow() {
 
 const ACCEPT = ".pdf,.csv,.xlsx,.xls,.png,.jpg,.jpeg,.gif,.webp,image/*";
 
-type Msg = { role: "user" | "assistant"; content: string };
+type Msg = { role: "user" | "assistant"; content: string; usedMemories?: UsedMemory[] };
 type Att = UploadedAttachment & { previewUrl?: string };
 
 function makeThreadId(prefix = "reflect") {
   return `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+// Matches the Garden page's date convention for provenance chips.
+function formatMemoryDate(ts: string | null): string {
+  if (!ts) return "";
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return "";
+  return ` · ${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
 }
 
 function isImage(type: string) {
@@ -70,8 +80,8 @@ export default function ReflectPage() {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [streaming, setStreaming] = useState(false);
   const [tool, setTool] = useState<string | null>(null);
-  const [model, setModel] = useState<ModelKey>("glm");
-  const [defaultModel, setDefaultModel] = useState<ModelKey>("glm");
+  const [model, setModel] = useState<ModelKey>("nemotron");
+  const [defaultModel, setDefaultModel] = useState<ModelKey>("nemotron");
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [threadId, setThreadId] = useState<string>("");
   const [chats, setChats] = useState<ChatSummary[]>([]);
@@ -80,6 +90,13 @@ export default function ReflectPage() {
   const [temporary, setTemporary] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [webSearchEnabled, setWebSearchEnabled] = useState(true);
+  const [isRecording, setIsRecording] = useState(false);
+  const [speechSupported, setSpeechSupported] = useState(false);
+  const [speakReplies, setSpeakReplies] = useState(false);
+  const [synthSupported, setSynthSupported] = useState(false);
+  const assistantTextRef = useRef("");
+  const [noticed, setNoticed] = useState<{ id: string; fact: string }[]>([]);
+  const shownFactIdsRef = useRef<Set<string>>(new Set());
   // Start with the 10pm line so server and first client render match, then
   // switch to the real hour after mount to avoid a hydration mismatch.
   const [prompt, setPrompt] = useState(HOURLY_PROMPTS[22]);
@@ -123,6 +140,77 @@ export default function ReflectPage() {
     }
   }, []);
 
+  // Voice mode is entirely browser-native (Web Speech API) — no backend or
+  // model involved, so it's feature-detected and just hides itself on
+  // browsers without support (notably Firefox for speech-to-text).
+  useEffect(() => {
+    setSpeechSupported(!!((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition));
+    setSynthSupported("speechSynthesis" in window);
+  }, []);
+
+  function toggleRecording() {
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) return;
+
+    const recognition = new SpeechRecognition();
+    recognition.continuous = false;
+    recognition.interimResults = false;
+
+    recognition.onstart = () => setIsRecording(true);
+    recognition.onresult = (event: any) => {
+      const transcript = event.results[0][0].transcript;
+      setValue((prev) => prev + (prev ? " " : "") + transcript);
+    };
+    recognition.onerror = () => setIsRecording(false);
+    recognition.onend = () => setIsRecording(false);
+
+    recognition.start();
+  }
+
+  function speak(text: string) {
+    if (!synthSupported || !text.trim()) return;
+    // Light cleanup so the reader doesn't recite markdown syntax aloud.
+    const clean = text
+      .replace(/```[\s\S]*?```/g, "")
+      .replace(/[#*_`>~]/g, "")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(new SpeechSynthesisUtterance(clean));
+  }
+
+  // New thread means a clean slate for "what Ember is noticing" — facts are
+  // scoped server-side by session_id, so nothing from another conversation
+  // can leak in, but the locally-shown set still needs to reset.
+  useEffect(() => {
+    shownFactIdsRef.current = new Set();
+    setNoticed([]);
+  }, [threadId]);
+
+  // Extraction is a single background LLM call that typically lands a few
+  // seconds after the reply finishes — no push mechanism exists in this app,
+  // so (matching the polling pattern used elsewhere, e.g. resurfacing) check
+  // twice rather than guess one fixed delay.
+  function pollForNoticedFacts(forThreadId: string) {
+    [2000, 6000].forEach((delay) => {
+      setTimeout(async () => {
+        if (forThreadId !== threadId) return; // user moved on to another thread
+        try {
+          const facts = await getMemoryFacts(forThreadId);
+          const fresh = facts.filter((f) => !shownFactIdsRef.current.has(f.id));
+          if (fresh.length === 0) return;
+          fresh.forEach((f) => shownFactIdsRef.current.add(f.id));
+          setNoticed((prev) => [...prev, ...fresh.map((f) => ({ id: f.id, fact: f.fact }))].slice(-5));
+        } catch {
+          /* extraction visibility is a bonus, not critical */
+        }
+      }, delay);
+    });
+  }
+
+  function dismissNoticed(id: string) {
+    setNoticed((prev) => prev.filter((n) => n.id !== id));
+  }
+
   function changeDefaultModel(key: ModelKey) {
     setDefaultModel(key);
     setModel(key);
@@ -158,7 +246,7 @@ export default function ReflectPage() {
       setMessages(
         history
           .filter((m) => m.role === "user" || m.role === "assistant")
-          .map((m) => ({ role: m.role, content: m.content }))
+          .map((m) => ({ role: m.role, content: m.content, usedMemories: m.used_memories ?? undefined }))
       );
     } catch {
       setMessages([]);
@@ -241,15 +329,18 @@ export default function ReflectPage() {
     setAttachments([]);
     setStreaming(true);
     setTool(null);
+    assistantTextRef.current = "";
 
     try {
       await streamChat(
         { message: text || "Please look at the attached file.", thread_id: threadId, model_key: model, temporary, enable_web_search: webSearchEnabled },
         (e) => {
           if ("text" in e) {
+            assistantTextRef.current += e.text;
             setMessages((m) => {
               const copy = [...m];
               copy[copy.length - 1] = {
+                ...copy[copy.length - 1],
                 role: "assistant",
                 content: copy[copy.length - 1].content + e.text,
               };
@@ -259,6 +350,12 @@ export default function ReflectPage() {
             setTool(e.tool_start);
           } else if ("tool_end" in e) {
             setTool(null);
+          } else if ("memory_used" in e) {
+            setMessages((m) => {
+              const copy = [...m];
+              copy[copy.length - 1] = { ...copy[copy.length - 1], usedMemories: e.memory_used };
+              return copy;
+            });
           } else if ("error" in e) {
             setMessages((m) => {
               const copy = [...m];
@@ -277,7 +374,11 @@ export default function ReflectPage() {
     } finally {
       setStreaming(false);
       setTool(null);
-      if (!temporary) loadChats();
+      if (speakReplies) speak(assistantTextRef.current);
+      if (!temporary) {
+        loadChats();
+        pollForNoticedFacts(threadId);
+      }
     }
   }
 
@@ -382,7 +483,26 @@ export default function ReflectPage() {
                     >
                       {m.content ? (
                         m.role === "assistant" ? (
-                          <MessageContent content={m.content} />
+                          <>
+                            <MessageContent content={m.content} />
+                            {m.usedMemories && m.usedMemories.length > 0 && (
+                              <div className="mt-3 flex flex-wrap gap-1.5">
+                                {m.usedMemories.map((mem) => (
+                                  <div
+                                    key={mem.id}
+                                    title={mem.content}
+                                    className="inline-flex items-center gap-1.5 rounded-full border border-border-soft bg-surface/60 px-3 py-1 font-mono text-[11px] text-muted"
+                                  >
+                                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" aria-hidden>
+                                      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2" />
+                                      <path d="M12 7v5l3 2" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                                    </svg>
+                                    remembered{formatMemoryDate(mem.timestamp)}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </>
                         ) : (
                           m.content
                         )
@@ -398,6 +518,36 @@ export default function ReflectPage() {
               </AnimatePresence>
             </div>
           )}
+
+          {/* What Ember is noticing — a small, dismissible trace of facts just extracted from this conversation */}
+          <AnimatePresence>
+            {noticed.length > 0 && (
+              <motion.div
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: "auto" }}
+                exit={{ opacity: 0, height: 0 }}
+                className="mb-2 flex flex-wrap gap-2"
+              >
+                {noticed.map((n) => (
+                  <span
+                    key={n.id}
+                    className="inline-flex max-w-[280px] items-center gap-2 rounded-lg border border-border-soft bg-raised/70 py-1.5 pl-2.5 pr-2 text-[12px] text-muted"
+                  >
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-ember-amber/70" />
+                    <span className="truncate">noticed: {n.fact}</span>
+                    <button
+                      type="button"
+                      onClick={() => dismissNoticed(n.id)}
+                      aria-label="Dismiss"
+                      className="shrink-0 text-faint transition-colors hover:text-foreground"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {/* Composer */}
           <div className="rounded-[32px] border border-border-soft bg-surface/50 p-3 shadow-[0_8px_40px_rgba(0,0,0,0.6)] backdrop-blur-xl transition-colors focus-within:border-white/20 focus-within:shadow-[0_0_36px_rgba(255,255,255,0.06)]">
@@ -482,7 +632,40 @@ export default function ReflectPage() {
                 >
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M12 5v14M5 12h14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
                 </button>
-                <button 
+                {speechSupported && (
+                  <button
+                    type="button"
+                    onClick={toggleRecording}
+                    data-cursor="hot"
+                    title={isRecording ? "Listening…" : "Voice input"}
+                    className={`grid h-9 w-9 shrink-0 place-items-center rounded-full border transition-colors ${isRecording ? 'border-ember-amber/40 bg-ember-amber/10 text-ember-amber' : 'border-border-soft bg-surface/60 text-muted hover:border-ember-amber/40 hover:text-foreground'}`}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
+                      <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                      <line x1="12" y1="19" x2="12" y2="23" />
+                      <line x1="8" y1="23" x2="16" y2="23" />
+                    </svg>
+                  </button>
+                )}
+                {synthSupported && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (speakReplies) window.speechSynthesis.cancel();
+                      setSpeakReplies(!speakReplies);
+                    }}
+                    data-cursor="hot"
+                    title={speakReplies ? "Speak replies: on" : "Speak replies: off"}
+                    className={`grid h-9 w-9 shrink-0 place-items-center rounded-full border transition-colors ${speakReplies ? 'border-ember-amber/40 bg-ember-amber/10 text-ember-amber' : 'border-border-soft bg-surface/60 text-muted hover:border-ember-amber/40 hover:text-foreground'}`}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                      {speakReplies && <path d="M15.5 8.5a5 5 0 0 1 0 7" />}
+                    </svg>
+                  </button>
+                )}
+                <button
                   type="button"
                   onClick={() => setWebSearchEnabled(!webSearchEnabled)}
                   className={`grid h-9 w-9 shrink-0 place-items-center rounded-full border transition-colors ${webSearchEnabled ? 'border-ember-amber/40 bg-ember-amber/10 text-ember-amber hover:bg-ember-amber/20' : 'border-border-soft bg-surface/60 text-muted hover:border-ember-amber/40 hover:text-foreground'}`}

@@ -22,15 +22,25 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any
 
+import asyncio
+
 from database import (
     SessionLocal,
     SemanticFact,
     ChatMessage,
     ChatSession,
     Resurfacing,
+    User,
     redis_client,
 )
 from agent.memory import MemoryStore
+
+# How often the background sweep checks for users who are due a nudge. The
+# per-user Redis gate (GATE_SECONDS, ~20h) is what actually paces delivery —
+# this interval just controls how promptly a nudge is *ready and waiting* in
+# Postgres before the user opens the app, instead of being generated lazily
+# on their first `/resurfacing/pending` request of the day.
+BACKGROUND_SWEEP_SECONDS = int(os.getenv("RESURFACING_SWEEP_SECONDS", "3600"))
 
 # --- Tunables ---------------------------------------------------------------
 # At most one proactive nudge per this window (Redis gate), per user. ~20h ≈
@@ -231,8 +241,8 @@ async def _craft_message(fact: str, category: Optional[str], now: datetime, cont
         from langchain_core.messages import SystemMessage, HumanMessage
 
         llm = ChatOpenAI(
-            model=os.getenv("MISTRAL_MODEL", "mistralai/mistral-medium-3.5-128b"),
-            api_key=os.getenv("MISTRAL_API_KEY"),
+            model=os.getenv("NEMOTRON_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
+            api_key=os.getenv("NEMOTRON_API_KEY"),
             base_url="https://integrate.api.nvidia.com/v1",
             temperature=0.6,
         )
@@ -253,7 +263,7 @@ async def _craft_message(fact: str, category: Optional[str], now: datetime, cont
         text = (resp.content or "").strip().strip('"')
         return text or fallback
     except Exception as e:
-        print(f"⚠️  Resurfacing message craft failed, using fallback: {e}")
+        print(f"  Resurfacing message craft failed, using fallback: {e}")
         return fallback
 
 
@@ -343,6 +353,38 @@ def react(event_id: str, reaction: str, user_id: str) -> Dict[str, Any]:
                     fact.confidence = (fact.confidence or 0.5) * 0.3
         db.commit()
     return {"status": status}
+
+
+async def resurfacing_background_task():
+    """Pre-generate nudges for active users so one is already waiting in
+    Postgres by the time they open the app, instead of only ever being
+    materialized on-demand from `GET /resurfacing/pending`. Mirrors the
+    while-True/try-except/sleep shape used by `agent/flower.py` and
+    `agent/cleanup.py`'s background loops.
+    """
+    while True:
+        try:
+            cutoff = datetime.utcnow() - timedelta(days=14)
+            with SessionLocal() as db:
+                # Only bother users who've actually used the app recently —
+                # no point spending an LLM call nudging a dormant account.
+                user_ids = [
+                    row[0] for row in db.query(ChatSession.user_id)
+                    .filter(ChatSession.updated_at >= cutoff, ChatSession.user_id.isnot(None))
+                    .distinct()
+                    .all()
+                ]
+            for user_id in user_ids:
+                try:
+                    # force=False respects the existing once-a-day Redis gate,
+                    # so this is a no-op for anyone already nudged today.
+                    await generate_resurfacing(user_id, force=False)
+                except Exception as e:
+                    print(f"[Ember Resurfacing] Failed for user {user_id}: {e}")
+        except Exception as e:
+            print(f"[Ember Resurfacing] Background sweep error: {e}")
+
+        await asyncio.sleep(BACKGROUND_SWEEP_SECONDS)
 
 
 def _serialize(event: "Resurfacing", signals: Optional[dict] = None) -> Dict[str, Any]:

@@ -25,114 +25,58 @@ _REGISTRY: Dict[str, Dict[str, Any]] = {
         "default_model": "meta/llama-3.1-70b-instruct",
         "temperature": 0.6,
         "top_p": 0.95,
-        "extra_body": {"chat_template_kwargs": {"enable_thinking": True}, "reasoning_budget": 16384},
+        # NOTE: "reasoning_budget" (-> thinking_token_budget) 400s on the current
+        # NIM vLLM V2 model runner deployment for this model — enable_thinking
+        # alone still turns on chain-of-thought without hitting that error.
+        "extra_body": {"chat_template_kwargs": {"enable_thinking": True}},
         "persona_hint": "Think step by step and reason carefully before answering.",
     },
-    "deepseek": {
-        "label": "Ember Code",
-        "ability": "Code & logic",
-        "description": "Precise coding, math, and rigorous logic. Lowest temperature for exactness.",
-        "kind": "chat",
-        "env_key": "DEEPSEEK_API_KEY",
-        "env_model": "DEEPSEEK_MODEL",
-        "default_model": "deepseek-ai/deepseek-v4-flash",
-        "temperature": 0.2,
-        "top_p": 0.9,
-        "extra_body": {},
-        "persona_hint": "Prioritize correct, well-structured code and rigorous, verifiable logic.",
-    },
-    "mistral": {
+    # NOTE: the rest of the old lineup (deepseek/mistral/gemma/nvidia-image/qwen/
+    # glm/kimi/indian) pointed at NVIDIA NIM model ids that are now either
+    # globally EOL'd or not entitled on this account — verified by direct API
+    # calls, not assumption. This account's entitlement turned out to be
+    # narrower and less stable than it looked: a first replacement lineup
+    # (Meta Llama 3.1 70B/8B) worked for exactly one day before NVIDIA
+    # deprecated the entire Llama 3.1/3.3 family in one pass (2026-08-26).
+    # Standardizing on the nvidia/nemotron-* family instead — same publisher
+    # as the one model that's survived every deprecation wave so far, and the
+    # only family confirmed entitled across multiple size tiers on this
+    # account. Re-verify with the live NIM catalog before trusting these
+    # blindly again; nothing about "currently listed" has proven durable.
+    "chat": {
         "label": "Ember Chat",
         "ability": "Fast & balanced",
-        "description": "Quick, well-rounded replies. The best everyday default for conversation.",
+        "description": "Quick, well-rounded replies for everyday conversation and code.",
         "kind": "chat",
-        "env_key": "MISTRAL_API_KEY",
-        "env_model": "MISTRAL_MODEL",
-        "default_model": "mistralai/mistral-large-3-675b-instruct-2512",
+        "env_key": "CHAT_API_KEY",
+        "env_model": "CHAT_MODEL",
+        "default_model": "nvidia/nemotron-3-super-120b-a12b",
         "temperature": 0.7,
         "top_p": 0.95,
         "extra_body": {},
-        "persona_hint": "Be warm, natural, and concise.",
+        "persona_hint": "Be warm, natural, and concise. Prioritize correct, well-structured code when asked.",
     },
-    "gemma": {
+    "lite": {
         "label": "Ember Lite",
-        "ability": "Light & efficient",
+        "ability": "Light & fast",
         "description": "Snappy, low-latency answers for quick questions and everyday chat.",
         "kind": "chat",
-        "env_key": "GEMMA_API_KEY",
-        "env_model": "GEMMA_MODEL",
-        "default_model": "google/gemma-4-31b-it",
+        "env_key": "LITE_API_KEY",
+        "env_model": "LITE_MODEL",
+        "default_model": "nvidia/nemotron-3-nano-30b-a3b",
         "temperature": 0.7,
         "top_p": 0.95,
         "extra_body": {},
         "persona_hint": "Answer briefly and directly.",
     },
-    "nvidia": {
-        "label": "Ember Vision",
-        "ability": "Image generation",
-        "description": "Turns your prompt into an image instead of a text reply.",
-        "kind": "image",
-        "env_key": "NVIDIA_API_KEY",
-        "env_model": "NVIDIA_MODEL",
-        "default_model": "black-forest-labs/flux.1-dev",
-        "temperature": 0.0,
-        "top_p": 1.0,
-        "extra_body": {},
-        "persona_hint": "",
-    },
-    "qwen": {
-        "label": "Ember Global",
-        "ability": "Multilingual & long-context",
-        "description": "Strong across languages with a large context window for long documents.",
-        "kind": "chat",
-        "env_key": "QWEN_API_KEY",
-        "env_model": "QWEN_MODEL",
-        "default_model": "qwen/qwen3.5-122b-a10b",
-        "temperature": 0.7,
-        "top_p": 0.95,
-        "extra_body": {},
-        "persona_hint": "Reply fluently in the user's language and handle long context well.",
-    },
-    "glm": {
-        "label": "Ember Agent",
-        "ability": "Agentic & versatile",
-        "description": "Strong all-rounder with excellent tool use and instruction following.",
-        "kind": "chat",
-        "env_key": "GLM_API_KEY",
-        "env_model": "GLM_MODEL",
-        "default_model": "z-ai/glm-5.2",
-        "temperature": 0.7,
-        "top_p": 0.95,
-        "extra_body": {},
-        "persona_hint": "Follow instructions precisely and use tools when they help.",
-    },
-    "kimi": {
-        "label": "Ember Context",
-        "ability": "Long-context agent",
-        "description": "Huge context window — great for long documents and multi-step agent tasks.",
-        "kind": "chat",
-        "env_key": "KIMI_API_KEY",
-        "env_model": "KIMI_MODEL",
-        "default_model": "moonshotai/kimi-k2.6",
-        "temperature": 0.7,
-        "top_p": 0.95,
-        "extra_body": {},
-        "persona_hint": "Make full use of the long context; keep track of details across the whole conversation.",
-    },
-    "indian": {
-        "label": "Ember Indian",
-        "ability": "Hinglish & Indic languages",
-        "description": "Natively optimized for Hinglish and Indian languages.",
-        "kind": "chat",
-        "env_key": "INDIAN_API_KEY",
-        "env_model": "INDIAN_MODEL",
-        "default_model": "sarvamai/sarvam-m",
-        "temperature": 0.5,
-        "top_p": 1.0,
-        "extra_body": {},
-        "persona_hint": "Reply natively in Hinglish or the requested Indic language.",
-    },
 }
+
+
+def model_keys() -> List[str]:
+    """All registered model keys, in dropdown order — used to build a
+    fallback chain that doesn't assume any one specific model will still be
+    alive (NIM model availability has proven to shift within a day)."""
+    return list(_REGISTRY.keys())
 
 
 def list_models() -> List[Dict[str, Any]]:

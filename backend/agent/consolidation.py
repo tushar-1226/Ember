@@ -58,11 +58,11 @@ async def consolidate_sensory_to_episodic():
             # Clear the consumed buffer entries (keep last 2 for continuity)
             redis_client.ltrim(key, -2, -1)
 
-        print(f"✅ Consolidated {consolidated_count} sensory buffers into episodic snapshots.")
+        print(f" Consolidated {consolidated_count} sensory buffers into episodic snapshots.")
         return consolidated_count
 
     except Exception as e:
-        print(f"⚠️  Consolidation error: {e}")
+        print(f"  Consolidation error: {e}")
         return 0
 
 
@@ -74,8 +74,9 @@ async def decay_low_confidence_memories():
     """
     try:
         with SessionLocal() as db:
-            # Decay all semantic facts
-            facts = db.query(SemanticFact).all()
+            # Decay all semantic facts (pinned facts are exempt — pinning is
+            # the user's explicit "don't forget this").
+            facts = db.query(SemanticFact).filter(SemanticFact.pinned.isnot(True)).all()
             decayed = 0
             pruned = 0
 
@@ -115,11 +116,11 @@ async def decay_low_confidence_memories():
                     decayed += 1
 
             db.commit()
-            print(f"✅ Memory decay applied: {decayed} decayed, {pruned} pruned.")
+            print(f" Memory decay applied: {decayed} decayed, {pruned} pruned.")
             return {"decayed": decayed, "pruned": pruned}
 
     except Exception as e:
-        print(f"⚠️  Memory decay error: {e}")
+        print(f"  Memory decay error: {e}")
         return {"decayed": 0, "pruned": 0}
 
 
@@ -129,8 +130,8 @@ async def _generate_summary(history_text: str) -> str:
         from langchain_openai import ChatOpenAI
 
         llm = ChatOpenAI(
-            model=os.getenv("MISTRAL_MODEL", "mistralai/mistral-medium-3.5-128b"),
-            api_key=os.getenv("MISTRAL_API_KEY"),
+            model=os.getenv("NEMOTRON_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
+            api_key=os.getenv("NEMOTRON_API_KEY"),
             base_url="https://integrate.api.nvidia.com/v1",
             temperature=0.2,
         )
@@ -139,5 +140,5 @@ async def _generate_summary(history_text: str) -> str:
         )
         return response.content.strip()
     except Exception as e:
-        print(f"⚠️  Summary generation failed: {e}")
+        print(f"  Summary generation failed: {e}")
         return ""

@@ -11,7 +11,7 @@ from database import SessionLocal, SemanticFact, ProceduralWorkflow, MemoryEmbed
 # Embedding configuration
 EMBED_API_KEY = os.getenv("NEMOTRON_API_KEY", "")
 EMBED_BASE_URL = "https://integrate.api.nvidia.com/v1"
-EMBED_MODEL = "nvidia/nv-embedqa-e5-v5"  # 1024-dim embedding model on NIM
+EMBED_MODEL = "nvidia/nemotron-3-embed-1b"  # 2048-dim — nv-embedqa-e5-v5 (1024-dim) reached NIM end-of-life 2026-08-25
 
 
 def get_embedding(text: str) -> Optional[List[float]]:
@@ -42,9 +42,9 @@ def get_embedding(text: str) -> Optional[List[float]]:
             return data["data"][0]["embedding"]
     except requests.exceptions.RequestException as e:
         error_details = e.response.text if e.response is not None else str(e)
-        print(f"⚠️  Embedding API error: {e}. Details: {error_details}")
+        print(f"  Embedding API error: {e}. Details: {error_details}")
     except Exception as e:
-        print(f"⚠️  Embedding API error: {e}")
+        print(f"  Embedding API error: {e}")
     return None
 
 
@@ -75,7 +75,7 @@ def get_query_embedding(text: str) -> Optional[List[float]]:
         if "data" in data and len(data["data"]) > 0:
             return data["data"][0]["embedding"]
     except Exception as e:
-        print(f"⚠️  Query embedding API error: {e}")
+        print(f"  Query embedding API error: {e}")
     return None
 
 
@@ -137,13 +137,14 @@ class MemoryStore:
                     "confidence": f.confidence,
                     "fact": f.fact,
                     "category": f.category,
-                    "entity": f.entity
+                    "entity": f.entity,
+                    "pinned": bool(f.pinned)
                 }
                 for f in facts
             ]
 
     @staticmethod
-    def add_semantic(fact: str, category: str, entity: str, user_id: str, confidence: float = 1.0) -> None:
+    def add_semantic(fact: str, category: str, entity: str, user_id: str, confidence: float = 1.0, session_id: Optional[str] = None) -> None:
         with SessionLocal() as db:
             # Dedup: the extractor runs on every message, so the same fact
             # ("The user's name is Tushar") is re-derived constantly. If we
@@ -157,6 +158,8 @@ class MemoryStore:
             if existing:
                 existing.timestamp = datetime.utcnow()
                 existing.confidence = max(existing.confidence or 0.0, confidence)
+                if session_id:
+                    existing.session_id = session_id
                 db.commit()
                 return
 
@@ -168,7 +171,8 @@ class MemoryStore:
                 category=category,
                 entity=entity,
                 confidence=confidence,
-                timestamp=datetime.utcnow()
+                timestamp=datetime.utcnow(),
+                session_id=session_id,
             )
             db.add(new_fact)
             db.commit()
@@ -197,7 +201,7 @@ class MemoryStore:
             ]
 
     @staticmethod
-    def add_procedural(name: str, description: str, steps: List[str], user_id: str, confidence: float = 1.0) -> None:
+    def add_procedural(name: str, description: str, steps: List[str], user_id: str, confidence: float = 1.0, session_id: Optional[str] = None) -> None:
         workflow_id = str(uuid.uuid4())
         with SessionLocal() as db:
             new_workflow = ProceduralWorkflow(
@@ -208,7 +212,8 @@ class MemoryStore:
                 steps=steps,
                 confidence=confidence,
                 timestamp=datetime.utcnow(),
-                enabled=True
+                enabled=True,
+                session_id=session_id,
             )
             db.add(new_workflow)
             db.commit()
@@ -230,23 +235,29 @@ class MemoryStore:
         results = []
         with SessionLocal() as db:
             # Use pgvector cosine distance operator <=>
-            rows = db.query(MemoryEmbedding).filter(
-                MemoryEmbedding.user_id == user_id
-            ).order_by(
-                MemoryEmbedding.embedding.cosine_distance(query_emb)
-            ).limit(top_k).all()
+            distance_col = MemoryEmbedding.embedding.cosine_distance(query_emb).label("distance")
+            rows = (
+                db.query(MemoryEmbedding, distance_col)
+                .filter(MemoryEmbedding.user_id == user_id)
+                .order_by(distance_col)
+                .limit(top_k)
+                .all()
+            )
 
-            for row in rows:
-                # Fetch the source memory for confidence info
+            for row, distance in rows:
+                # Fetch the source memory for confidence + provenance info
                 confidence = 1.0
+                timestamp = None
                 if row.memory_type == "semantic":
                     source = db.query(SemanticFact).filter(SemanticFact.id == row.memory_id).first()
                     if source:
                         confidence = source.confidence or 1.0
+                        timestamp = source.timestamp
                 elif row.memory_type == "procedural":
                     source = db.query(ProceduralWorkflow).filter(ProceduralWorkflow.id == row.memory_id).first()
                     if source:
                         confidence = source.confidence or 1.0
+                        timestamp = source.timestamp
 
                 results.append({
                     "id": row.id,
@@ -254,7 +265,68 @@ class MemoryStore:
                     "memory_id": row.memory_id,
                     "content": row.content,
                     "confidence": confidence,
+                    "timestamp": timestamp.isoformat() if timestamp else None,
+                    "similarity": round(max(0.0, 1.0 - min(float(distance), 1.0)), 4),
                 })
+
+        return results
+
+    @staticmethod
+    def search_memories_weighted(query: str, user_id: str, top_k: int = 5, pool_size: int = 20) -> List[Dict[str, Any]]:
+        """Same candidate pool as `search_memories`, but re-ranked by a
+        combined signal (similarity + confidence + recency) instead of raw
+        vector distance alone — the consolidation/decay-aware alternative
+        the Memory Lab compares against the naive ordering."""
+        query_emb = get_query_embedding(query)
+        if query_emb is None:
+            return []
+
+        now = datetime.utcnow()
+        candidates = []
+        with SessionLocal() as db:
+            distance_col = MemoryEmbedding.embedding.cosine_distance(query_emb).label("distance")
+            rows = (
+                db.query(MemoryEmbedding, distance_col)
+                .filter(MemoryEmbedding.user_id == user_id)
+                .order_by(distance_col)
+                .limit(pool_size)
+                .all()
+            )
+
+            for row, distance in rows:
+                confidence = 1.0
+                last_touched = None
+                if row.memory_type == "semantic":
+                    source = db.query(SemanticFact).filter(SemanticFact.id == row.memory_id).first()
+                    if source:
+                        confidence = source.confidence if source.confidence is not None else 1.0
+                        last_touched = source.last_accessed or source.timestamp
+                elif row.memory_type == "procedural":
+                    source = db.query(ProceduralWorkflow).filter(ProceduralWorkflow.id == row.memory_id).first()
+                    if source:
+                        confidence = source.confidence if source.confidence is not None else 1.0
+                        last_touched = source.timestamp
+
+                # Cosine distance is 0 (identical) to ~2 (opposite); clamp to
+                # keep the similarity term in [0, 1] for a stable blend.
+                similarity = max(0.0, 1.0 - min(float(distance), 1.0))
+                days_since = max(0.0, (now - last_touched).total_seconds() / 86400.0) if last_touched else 30.0
+                recency = 1.0 / (1.0 + days_since / 14.0)
+
+                weighted_score = 0.6 * similarity + 0.3 * max(0.0, min(1.0, confidence)) + 0.1 * recency
+
+                candidates.append({
+                    "id": row.id,
+                    "memory_type": row.memory_type,
+                    "memory_id": row.memory_id,
+                    "content": row.content,
+                    "confidence": confidence,
+                    "similarity": round(similarity, 4),
+                    "score": round(weighted_score, 4),
+                })
+
+        candidates.sort(key=lambda c: c["score"], reverse=True)
+        return candidates[:top_k]
 
         return results
 
@@ -318,7 +390,7 @@ class MemoryStore:
                     db.delete(emb)
                     db.commit()
                 MemoryStore.embed_and_store(memory_id, "semantic", f"{fact.entity}: {correction} (category: {fact.category})", user_id=user_id)
-                print(f"✅ Semantic fact {memory_id} corrected.")
+                print(f" Semantic fact {memory_id} corrected.")
                 return True
 
             # Try procedural workflow
@@ -336,8 +408,8 @@ class MemoryStore:
                     db.commit()
                 steps_text = " → ".join(workflow.steps) if workflow.steps else ""
                 MemoryStore.embed_and_store(memory_id, "procedural", f"{workflow.name}: {correction}. Steps: {steps_text}", user_id=user_id)
-                print(f"✅ Procedural workflow {memory_id} corrected.")
+                print(f" Procedural workflow {memory_id} corrected.")
                 return True
 
-            print(f"⚠️  Memory {memory_id} not found (or not owned by this user) for correction.")
+            print(f" Memory {memory_id} not found (or not owned by this user) for correction.")
             return False

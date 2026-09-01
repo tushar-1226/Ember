@@ -100,6 +100,28 @@ export async function exportUserData(): Promise<Blob> {
   return res.blob();
 }
 
+export type ImportSummary = {
+  projects: number;
+  chats: number;
+  messages: number;
+  semantic_facts: number;
+  procedural_workflows: number;
+};
+
+/** Replays a previously-exported JSON bundle back into this account. Additive
+ * only — never deletes or overwrites existing data. */
+export async function importUserData(file: File): Promise<ImportSummary> {
+  const text = await file.text();
+  let bundle: unknown;
+  try {
+    bundle = JSON.parse(text);
+  } catch {
+    throw new Error("That file isn't valid JSON.");
+  }
+  const res = await postJSON<{ status: string; imported: ImportSummary }>("/import/data", bundle);
+  return res.imported;
+}
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -110,6 +132,7 @@ export type SemanticMemory = {
   fact: string;
   category: string;
   entity: string;
+  pinned: boolean;
 };
 
 export type EpisodicMemory = {
@@ -132,11 +155,21 @@ export type MemoryStats = {
 };
 
 export type ChatSummary = { id: string; title: string; updated_at: string };
+
+/** A memory Ember drew on to answer — the "why I know this" provenance chip. */
+export type UsedMemory = {
+  id: string;
+  memory_type: string;
+  content: string;
+  timestamp: string | null;
+};
+
 export type ChatMessage = {
   id: string;
   role: "user" | "assistant";
   content: string;
   timestamp: string;
+  used_memories?: UsedMemory[] | null;
 };
 
 export type ProjectSummary = {
@@ -158,12 +191,42 @@ export const getEpisodicMemories = () =>
 
 export const getMemoryStats = () => getJSON<MemoryStats>("/memory/stats");
 
+export type SemanticFact = {
+  id: string;
+  fact: string;
+  category: string;
+  entity: string;
+  confidence: number | null;
+  strength: number | null;
+  last_accessed: string | null;
+  timestamp: string | null;
+  pinned: boolean;
+};
+
 export const getMemoryGraph = () => getJSON<any>("/memory/graph");
-export const getMemoryFacts = () => getJSON<any[]>("/memory/facts");
+export const getMemoryFacts = (sessionId?: string) =>
+  getJSON<SemanticFact[]>(
+    sessionId ? `/memory/facts?session_id=${encodeURIComponent(sessionId)}` : "/memory/facts"
+  );
 export async function deleteMemoryFact(id: string): Promise<void> {
   const res = await authFetch(`/memory/facts/${id}`, { method: "DELETE" });
   if (!res.ok) throw new Error(`delete memory fact failed: ${res.status}`);
 }
+
+/** Memories quietly weakening — worth a deliberate keep/release. */
+export const getFadingMemories = () => getJSON<SemanticFact[]>("/memory/fading");
+
+/** A one-time reinforcement (resets the decay clock) — not a permanent pin. */
+export const keepMemory = (id: string) =>
+  postJSON<{ status: string }>(`/memory/facts/${id}/keep`, {});
+
+/** Naive similarity-only retrieval vs. confidence+recency weighted re-ranking,
+ * side by side — a comparison tool, not a statistical benchmark. */
+export type LabResult = { content: string; score: number; confidence: number | null };
+export const getMemoryLab = (q: string, topK = 5) =>
+  getJSON<{ naive: LabResult[]; weighted: LabResult[] }>(
+    `/memory/lab?q=${encodeURIComponent(q)}&top_k=${topK}`
+  );
 
 export type UserProfile = {
   preferred_language: string;
@@ -182,6 +245,9 @@ export const searchMemories = (q: string, topK = 5) =>
 
 export const correctMemory = (id: string, correction: string) =>
   postJSON<{ status: string }>(`/memory/${id}/correct`, { correction });
+
+export const pinMemory = (id: string, pinned: boolean) =>
+  postJSON<{ status: string; pinned: boolean }>(`/memory/facts/${id}/pin`, { pinned });
 
 // ---------------------------------------------------------------------------
 // Proactive resurfacing  (task: the "I remembered this…" moment)
@@ -206,6 +272,23 @@ export const getPendingResurfacing = () =>
 /** Record the user's response; reinforces or releases the source memory. */
 export const reactToResurfacing = (id: string, reaction: ResurfacingReaction) =>
   postJSON<{ status: string }>(`/resurfacing/${id}/react`, { reaction });
+
+// ---------------------------------------------------------------------------
+// Weekly Reflection  (task: the digest that shows patterns across a week)
+// ---------------------------------------------------------------------------
+export type WeeklyReflection = {
+  id: string;
+  week_start: string | null;
+  week_end: string | null;
+  summary: string;
+  created_at: string | null;
+};
+
+export const getLatestReflection = () =>
+  getJSON<{ reflection: WeeklyReflection | null }>("/reflection/latest");
+
+export const generateReflection = () =>
+  postJSON<{ reflection: WeeklyReflection | null }>("/reflection/generate", {});
 
 // ---------------------------------------------------------------------------
 // Chats  (task: manage conversation threads)
@@ -277,6 +360,7 @@ export type ChatStreamEvent =
   | { text: string }
   | { tool_start: string; tool_input?: unknown }
   | { tool_end: string }
+  | { memory_used: UsedMemory[] }
   | { done: true; tokens_in?: number; tokens_out?: number }
   | { error: string };
 
@@ -293,16 +377,7 @@ export const getWorkspaceFile = (threadId: string, path: string) =>
     `/code/file?thread_id=${encodeURIComponent(threadId)}&path=${encodeURIComponent(path)}`
   );
 
-export type ModelKey =
-  | "nemotron"
-  | "mistral"
-  | "deepseek"
-  | "gemma"
-  | "qwen"
-  | "glm"
-  | "kimi"
-  | "nvidia"
-  | "indian";
+export type ModelKey = "nemotron" | "chat" | "lite";
 
 export type ModelInfo = {
   key: ModelKey;
@@ -342,7 +417,7 @@ export async function streamChat(
   const res = await authFetch("/chat/stream", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model_key: "glm", ...params }),
+    body: JSON.stringify({ model_key: "nemotron", ...params }),
     signal,
   });
   if (!res.ok || !res.body) throw new Error(`chat stream failed: ${res.status}`);

@@ -36,6 +36,8 @@ class SemanticFact(Base):
     strength = Column(Float, default=1.0)
     last_accessed = Column(DateTime, default=datetime.utcnow)
     decay_rate = Column(Float, default=0.05)
+    pinned = Column(Boolean, default=False)
+    session_id = Column(String, index=True, nullable=True)  # thread this fact was extracted from
 
 class ProceduralWorkflow(Base):
     __tablename__ = "procedural_workflows"
@@ -48,6 +50,7 @@ class ProceduralWorkflow(Base):
     description = Column(String)
     steps = Column(JSON)  # List of strings
     enabled = Column(Boolean, default=True)
+    session_id = Column(String, index=True, nullable=True)  # thread this workflow was extracted from
 
 class TokenUsage(Base):
     __tablename__ = "token_usage"
@@ -94,6 +97,16 @@ class ChatMessage(Base):
     role = Column(String)
     content = Column(String)
     timestamp = Column(DateTime, default=datetime.utcnow)
+    used_memory_ids = Column(JSON, nullable=True)
+
+class WeeklyReflection(Base):
+    __tablename__ = "weekly_reflections"
+    id = Column(String, primary_key=True, index=True)
+    user_id = Column(String, index=True, nullable=True)
+    week_start = Column(DateTime)
+    week_end = Column(DateTime)
+    summary = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
 
 class UploadedFile(Base):
     __tablename__ = "uploaded_files"
@@ -113,7 +126,7 @@ class MemoryEmbedding(Base):
     memory_type = Column(String, index=True)  # "semantic" or "procedural"
     memory_id = Column(String, index=True)     # FK to semantic_facts or procedural_workflows
     content = Column(Text)                     # The text that was embedded
-    embedding = Column(Vector(1024))           # NVIDIA NV-Embed dimension
+    embedding = Column(Vector(2048))           # nvidia/nemotron-3-embed-1b dimension
     created_at = Column(DateTime, default=datetime.utcnow)
 
 class DocumentChunk(Base):
@@ -125,7 +138,7 @@ class DocumentChunk(Base):
     session_id = Column(String, index=True)
     chunk_index = Column(Integer)
     text = Column(Text)
-    embedding = Column(Vector(1024))
+    embedding = Column(Vector(2048))           # nvidia/nemotron-3-embed-1b dimension
     created_at = Column(DateTime, default=datetime.utcnow)
 
 class Resurfacing(Base):

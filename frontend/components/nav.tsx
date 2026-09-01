@@ -10,6 +10,7 @@ const LINKS = [
   { label: "Reflect", href: "/reflect" },
   { label: "Garden", href: "/garden" },
   { label: "Flower", href: "/flower" },
+  { label: "Lab", href: "/lab" },
   { label: "Story", href: "/#story" },
 ];
 

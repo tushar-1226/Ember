@@ -5,9 +5,20 @@ import { Reveal } from "@/components/reveal";
 import {
   getSemanticMemories,
   getMemoryStats,
+  correctMemory,
+  pinMemory,
+  deleteMemoryFact,
+  getLatestReflection,
+  getFadingMemories,
+  keepMemory,
   type SemanticMemory,
   type MemoryStats,
+  type WeeklyReflection,
+  type SemanticFact,
 } from "@/lib/api";
+
+const FADING_DISMISS_KEY = "ember_fading_dismissed_at";
+const FADING_DISMISS_HOURS = 24;
 
 function EmberDot({ strength }: { strength: number }) {
   // Monochrome: a plain white dot whose opacity (not colour or glow) conveys strength.
@@ -33,6 +44,14 @@ export default function GardenPage() {
   const [memories, setMemories] = useState<SemanticMemory[] | null>(null);
   const [stats, setStats] = useState<MemoryStats | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editText, setEditText] = useState("");
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [reflection, setReflection] = useState<WeeklyReflection | null>(null);
+  const [reflectionOpen, setReflectionOpen] = useState(false);
+  const [fading, setFading] = useState<SemanticFact[]>([]);
+  const [fadingDismissed, setFadingDismissed] = useState(false);
+  const [fadingBusyId, setFadingBusyId] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -44,10 +63,102 @@ export default function GardenPage() {
         setStats(st);
       })
       .catch(() => alive && setError("Couldn't reach Ember's memory. Is the backend running on :8080?"));
+    getLatestReflection()
+      .then((r) => alive && setReflection(r.reflection))
+      .catch(() => {
+        /* reflection is a bonus surface — stay quiet if it's unavailable */
+      });
+    getFadingMemories()
+      .then((f) => alive && setFading(f))
+      .catch(() => {
+        /* same — a gentle nudge, not critical */
+      });
+    const dismissedAt = localStorage.getItem(FADING_DISMISS_KEY);
+    if (dismissedAt) {
+      const hoursSince = (Date.now() - new Date(dismissedAt).getTime()) / 3_600_000;
+      setFadingDismissed(hoursSince < FADING_DISMISS_HOURS);
+    }
     return () => {
       alive = false;
     };
   }, []);
+
+  function dismissFading() {
+    localStorage.setItem(FADING_DISMISS_KEY, new Date().toISOString());
+    setFadingDismissed(true);
+  }
+
+  async function keepFading(id: string) {
+    setFadingBusyId(id);
+    try {
+      await keepMemory(id);
+      setFading((prev) => prev.filter((f) => f.id !== id));
+    } catch {
+      // leave it in the list so the user can retry
+    } finally {
+      setFadingBusyId(null);
+    }
+  }
+
+  async function releaseFading(id: string) {
+    if (!confirm("Let this memory go? This can't be undone.")) return;
+    setFadingBusyId(id);
+    try {
+      await deleteMemoryFact(id);
+      setFading((prev) => prev.filter((f) => f.id !== id));
+      setMemories((prev) => prev && prev.filter((m) => m.id !== id));
+    } catch {
+      setFadingBusyId(null);
+    }
+  }
+
+  function startEdit(m: SemanticMemory) {
+    setEditingId(m.id);
+    setEditText(m.fact);
+  }
+
+  function cancelEdit() {
+    setEditingId(null);
+    setEditText("");
+  }
+
+  async function saveEdit(id: string) {
+    const text = editText.trim();
+    if (!text) return;
+    setBusyId(id);
+    try {
+      await correctMemory(id, text);
+      setMemories((prev) => prev && prev.map((m) => (m.id === id ? { ...m, fact: text } : m)));
+      cancelEdit();
+    } catch {
+      // leave edit mode open so the user can retry
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function togglePin(m: SemanticMemory) {
+    setBusyId(m.id);
+    try {
+      await pinMemory(m.id, !m.pinned);
+      setMemories((prev) => prev && prev.map((x) => (x.id === m.id ? { ...x, pinned: !m.pinned } : x)));
+    } catch {
+      // no-op — memory stays in its last known state
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function forget(id: string) {
+    if (!confirm("Forget this memory? This can't be undone.")) return;
+    setBusyId(id);
+    try {
+      await deleteMemoryFact(id);
+      setMemories((prev) => prev && prev.filter((m) => m.id !== id));
+    } catch {
+      setBusyId(null);
+    }
+  }
 
   return (
     <main className="mx-auto min-h-screen max-w-6xl px-6 pt-36 pb-32">
@@ -79,6 +190,89 @@ export default function GardenPage() {
         )}
       </Reveal>
 
+      {reflection && (
+        <Reveal delay={0.08}>
+          <div className="mt-10 rounded-2xl border border-border-soft bg-surface p-6">
+            <button
+              type="button"
+              onClick={() => setReflectionOpen((v) => !v)}
+              className="flex w-full items-center justify-between gap-4 text-left"
+            >
+              <div>
+                <p className="font-mono text-[11px] uppercase tracking-[0.25em] text-ember-amber">
+                  This week
+                </p>
+                <p
+                  className={
+                    reflectionOpen
+                      ? "mt-3 max-w-2xl text-[15px] leading-relaxed text-foreground"
+                      : "mt-3 max-w-2xl truncate text-[15px] leading-relaxed text-foreground"
+                  }
+                >
+                  {reflection.summary}
+                </p>
+              </div>
+              <span className="shrink-0 font-mono text-[11px] uppercase tracking-widest text-faint">
+                {reflectionOpen ? "collapse" : "expand"}
+              </span>
+            </button>
+          </div>
+        </Reveal>
+      )}
+
+      {fading.length > 0 && !fadingDismissed && (
+        <Reveal delay={0.1}>
+          <div className="mt-10 rounded-2xl border border-border-soft bg-surface p-6">
+            <div className="flex items-center justify-between gap-4">
+              <p className="font-mono text-[11px] uppercase tracking-[0.25em] text-ember-amber">
+                {fading.length} {fading.length === 1 ? "memory is" : "memories are"} fading
+              </p>
+              <button
+                type="button"
+                onClick={dismissFading}
+                className="font-mono text-[11px] uppercase tracking-widest text-faint transition-colors hover:text-foreground"
+              >
+                review later
+              </button>
+            </div>
+            <p className="mt-3 max-w-xl text-muted">
+              These haven't come up in a while. Keep the ones that still matter, or let the rest go.
+            </p>
+            <div className="mt-5 space-y-2">
+              {fading.map((f) => {
+                const isBusy = fadingBusyId === f.id;
+                return (
+                  <div
+                    key={f.id}
+                    className="flex items-center justify-between gap-4 rounded-xl border border-border-soft bg-void/40 px-4 py-3"
+                  >
+                    <p className="min-w-0 truncate text-[14px] text-foreground">{f.fact}</p>
+                    <div className="flex shrink-0 items-center gap-3 font-mono text-[11px] uppercase tracking-widest">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => keepFading(f.id)}
+                        className="text-faint transition-colors hover:text-ember-amber disabled:opacity-40"
+                      >
+                        keep
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => releaseFading(f.id)}
+                        className="text-faint transition-colors hover:text-ember-red disabled:opacity-40"
+                      >
+                        release
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </Reveal>
+      )}
+
       {error && (
         <div className="mt-16 rounded-2xl border border-ember-red/30 bg-surface p-6 text-sm text-muted">
           {error}
@@ -104,29 +298,100 @@ export default function GardenPage() {
         <div className="mt-16 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {memories.map((m, i) => {
             const strength = m.confidence ?? 1;
+            const isEditing = editingId === m.id;
+            const isBusy = busyId === m.id;
             return (
               <Reveal key={m.id} delay={i * 0.04}>
                 <div
                   data-cursor="hot"
                   className="group relative overflow-hidden rounded-2xl border border-border-soft bg-surface p-6 transition-colors hover:border-border"
-                  style={{ opacity: 0.55 + strength * 0.45 }}
+                  style={{ opacity: isEditing ? 1 : 0.55 + strength * 0.45 }}
                 >
                   <div className="flex items-center justify-between">
                     <span className="font-mono text-[11px] uppercase tracking-widest text-faint">
                       {m.category || m.entity || "Memory"}
                     </span>
-                    <EmberDot strength={strength} />
+                    <div className="flex items-center gap-3">
+                      <div className="hidden items-center gap-2.5 group-hover:flex">
+                        <button
+                          type="button"
+                          aria-label="Edit memory"
+                          disabled={isBusy}
+                          onClick={() => (isEditing ? cancelEdit() : startEdit(m))}
+                          className="font-mono text-[10px] uppercase tracking-widest text-faint transition-colors hover:text-foreground disabled:opacity-40"
+                        >
+                          {isEditing ? "cancel" : "edit"}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={m.pinned ? "Unpin memory" : "Pin memory"}
+                          disabled={isBusy}
+                          onClick={() => togglePin(m)}
+                          className="font-mono text-[10px] uppercase tracking-widest text-faint transition-colors hover:text-foreground disabled:opacity-40"
+                        >
+                          {m.pinned ? "unpin" : "pin"}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Forget memory"
+                          disabled={isBusy}
+                          onClick={() => forget(m.id)}
+                          className="font-mono text-[10px] uppercase tracking-widest text-faint transition-colors hover:text-ember-red disabled:opacity-40"
+                        >
+                          forget
+                        </button>
+                      </div>
+                      <EmberDot strength={strength} />
+                    </div>
                   </div>
-                  <p className="mt-6 text-[15px] leading-relaxed text-foreground">{m.fact}</p>
+
+                  {isEditing ? (
+                    <div className="mt-6">
+                      <textarea
+                        autoFocus
+                        value={editText}
+                        onChange={(e) => setEditText(e.target.value)}
+                        rows={3}
+                        className="w-full resize-none rounded-lg border border-border-soft bg-void px-3 py-2 text-[15px] leading-relaxed text-foreground focus:outline-none focus:ring-1 focus:ring-ember-amber/50"
+                      />
+                      <div className="mt-3 flex items-center gap-3 font-mono text-[11px]">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => saveEdit(m.id)}
+                          className="rounded-full border border-border-soft px-3 py-1 uppercase tracking-widest text-foreground transition-colors hover:border-ember-amber disabled:opacity-40"
+                        >
+                          {isBusy ? "saving…" : "save"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={cancelEdit}
+                          className="uppercase tracking-widest text-faint transition-colors hover:text-foreground"
+                        >
+                          cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="mt-6 text-[15px] leading-relaxed text-foreground">{m.fact}</p>
+                  )}
+
                   <div className="mt-6 flex items-center gap-2 font-mono text-[11px] text-faint">
                     <span className="h-1 w-1 rounded-full bg-ember-amber/70" />
                     {m.entity ? `${m.entity} · ` : ""}remembered · {formatSource(m.timestamp)}
                   </div>
-                  {strength < 0.3 && (
-                    <span className="mt-4 inline-block rounded-full border border-border-soft px-2.5 py-1 font-mono text-[10px] uppercase tracking-widest text-faint">
-                      fading
-                    </span>
-                  )}
+                  <div className="mt-4 flex flex-wrap items-center gap-2">
+                    {m.pinned && (
+                      <span className="inline-block rounded-full border border-ember-amber/40 px-2.5 py-1 font-mono text-[10px] uppercase tracking-widest text-ember-amber">
+                        pinned
+                      </span>
+                    )}
+                    {!m.pinned && strength < 0.3 && (
+                      <span className="inline-block rounded-full border border-border-soft px-2.5 py-1 font-mono text-[10px] uppercase tracking-widest text-faint">
+                        fading
+                      </span>
+                    )}
+                  </div>
                 </div>
               </Reveal>
             );
