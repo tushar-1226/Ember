@@ -32,6 +32,7 @@ from database import (
     Resurfacing,
     User,
     redis_client,
+    active_facts_clause,
 )
 from agent.memory import MemoryStore
 
@@ -189,6 +190,9 @@ def _score_candidates(context: str, now: datetime, user_id: str) -> List[Dict[st
             .filter(
                 (SemanticFact.confidence == None) | (SemanticFact.confidence >= MIN_CONFIDENCE),  # noqa: E711
                 SemanticFact.user_id == user_id,
+                # "Remember when you said X?" about a belief the user has since
+                # corrected is the worst failure this feature has.
+                active_facts_clause(),
             )
             .all()
         )
@@ -267,6 +271,42 @@ async def _craft_message(fact: str, category: Optional[str], now: datetime, cont
         return fallback
 
 
+async def _craft_loop_message(description: str, due_hint: Optional[str], overdue: bool) -> str:
+    """A commitment nudge. Plainer than a memory nudge on purpose — this is a
+    reminder, not a reflection, and warmth here reads as nagging."""
+    fallback = (
+        f"You mentioned you'd {description[0].lower() + description[1:]}"
+        if description else "You had something you meant to get to"
+    )
+    fallback += " — still on the list?"
+    try:
+        from langchain_openai import ChatOpenAI
+        from langchain_core.messages import SystemMessage, HumanMessage
+
+        llm = ChatOpenAI(
+            model=os.getenv("NEMOTRON_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
+            api_key=os.getenv("NEMOTRON_API_KEY"),
+            base_url="https://integrate.api.nvidia.com/v1",
+            temperature=0.4,
+        )
+        sys = SystemMessage(content=(
+            "You are Ember. The user told you about something they meant to do. Write ONE short "
+            "message (max 30 words) checking in on it. Be plain and matter-of-fact — this is a "
+            "reminder, not a reflection. Never scold, never guilt-trip, never assume they failed. "
+            "Leave room for 'I dropped it, that's fine'. Never use emojis. Return only the message."
+        ))
+        human = HumanMessage(content=(
+            f"They said they would: \"{description}\". "
+            + (f"Timing they gave: {due_hint}. " if due_hint else "They gave no deadline. ")
+            + ("It is now past that. " if overdue else "")
+        ))
+        resp = await llm.ainvoke([sys, human])
+        return (resp.content or "").strip().strip('"') or fallback
+    except Exception as e:
+        print(f"  Loop message craft failed, using fallback: {e}")
+        return fallback
+
+
 async def generate_resurfacing(user_id: str, force: bool = False) -> Optional[Dict[str, Any]]:
     """
     Produce (and persist) the next proactive nudge for this user, or None if
@@ -280,10 +320,56 @@ async def generate_resurfacing(user_id: str, force: bool = False) -> Optional[Di
 
     context = _recent_context(user_id)
     candidates = _score_candidates(context, now, user_id)
-    if not candidates or candidates[0]["score"] < MIN_SCORE:
+    best_memory = candidates[0] if candidates and candidates[0]["score"] >= MIN_SCORE else None
+
+    # Open commitments compete for the same slot. They're scored on their own
+    # curve (agent/open_loops.py) because urgency and nostalgia pull opposite
+    # ways, so the two scores aren't strictly comparable — an unfinished thing
+    # the user actually asked to be reminded of wins ties on purpose.
+    from agent import open_loops as loops_engine
+
+    loops = loops_engine.score_open_loops(user_id, now)
+    best_loop = loops[0] if loops and loops[0]["score"] >= loops_engine.MIN_SCORE else None
+
+    # An overdue commitment takes the slot outright rather than competing on
+    # points. The two scores aren't on one scale, and a deadline the user set
+    # themselves has already passed — "remember when you loved the Alps" is the
+    # wrong thing to say to someone who meant to call their landlord on Friday.
+    loop_overdue = bool(best_loop and best_loop["due_at"] and best_loop["due_at"] < now)
+
+    if best_loop and (loop_overdue or not best_memory or best_loop["score"] >= best_memory["score"]):
+        overdue = loop_overdue
+        message = await _craft_loop_message(
+            best_loop["description"], best_loop["due_hint"], overdue
+        )
+        event = Resurfacing(
+            id=str(uuid.uuid4()),
+            user_id=user_id,
+            memory_id=best_loop["loop_id"],
+            memory_type="open_loop",
+            message=message,
+            provenance=(
+                f"you said {best_loop['due_hint']}" if best_loop["due_hint"]
+                else _provenance_str(best_loop["stated_at"])
+            ),
+            score=best_loop["score"],
+            status="pending",
+            created_at=now,
+        )
+        with SessionLocal() as db:
+            db.add(event)
+            db.commit()
+            # commit() expires the instance; reload inside the session or every
+            # attribute read below is a lazy load on a detached object.
+            db.refresh(event)
+        loops_engine.mark_surfaced(best_loop["loop_id"])
+        redis_client.setex(_gate_key(user_id), GATE_SECONDS, event.id)
+        return _serialize(event, signals=best_loop["signals"])
+
+    if not best_memory:
         return None
 
-    top = candidates[0]
+    top = best_memory
     provenance = _provenance_str(top["timestamp"])
     message = await _craft_message(top["fact"], top["category"], now, context)
 
@@ -301,6 +387,7 @@ async def generate_resurfacing(user_id: str, force: bool = False) -> Optional[Di
     with SessionLocal() as db:
         db.add(event)
         db.commit()
+        db.refresh(event)
 
     # Close the gate so we don't nudge this user again too soon.
     redis_client.setex(_gate_key(user_id), GATE_SECONDS, event.id)
@@ -341,7 +428,16 @@ def react(event_id: str, reaction: str, user_id: str) -> Dict[str, Any]:
         event.status = status
         event.reacted_at = datetime.utcnow()
 
-        if event.memory_type == "semantic":
+        if event.memory_type == "open_loop":
+            # For a commitment the reactions mean something different: it is
+            # finished, still pending, or abandoned.
+            from agent.open_loops import resolve as resolve_loop
+            if reaction == "helpful":
+                resolve_loop(event.memory_id, "done", user_id)
+            elif reaction == "forget":
+                resolve_loop(event.memory_id, "dropped", user_id)
+            # "not_now" leaves it open — the cooldown keeps it quiet for a while.
+        elif event.memory_type == "semantic":
             fact = db.query(SemanticFact).filter(
                 SemanticFact.id == event.memory_id, SemanticFact.user_id == user_id
             ).first()

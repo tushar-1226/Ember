@@ -20,9 +20,14 @@ class UserProfileExtraction(BaseModel):
     asking_tone: str = Field(description="The user's typical tone (e.g., 'direct', 'polite', 'casual', 'formal').", default="direct")
     user_style: str = Field(description="The user's query style (e.g., 'concise', 'detailed', 'code-heavy').", default="concise")
 
+class CommitmentExtraction(BaseModel):
+    description: str = Field(description="The thing the user said they would do.")
+    due_hint: str = Field(description="When they said they'd do it, in their own words. Empty if unstated.", default="")
+
 class MemoryExtractionResult(BaseModel):
     semantic_facts: List[SemanticExtraction] = Field(description="List of extracted semantic facts.", default_factory=list)
     procedural_workflows: List[ProceduralExtraction] = Field(description="List of extracted procedural workflows.", default_factory=list)
+    commitments: List[CommitmentExtraction] = Field(description="Things the user said they intend to do.", default_factory=list)
     user_profile: UserProfileExtraction = Field(description="Assessment of the user's conversational profile.", default_factory=UserProfileExtraction)
 
 async def extract_memories_background(message: str, user_id: str, thread_id: str = None):
@@ -46,8 +51,17 @@ async def extract_memories_background(message: str, user_id: str, thread_id: str
                 "any new semantic facts (e.g., user preferences, explicit facts) or procedural workflows "
                 "(step-by-step instructions the user wants you to learn). Also, assess the user's conversational profile (tone, style, language). "
                 "Only extract information that is explicitly stated as a fact or rule. "
+                "Also extract COMMITMENTS: things the user says they themselves intend to do. "
+                "A commitment must be the user's own stated intention, in the first person, about a "
+                "specific action they will take ('I'll email Sam on Friday', 'I need to finish the deck this week'). "
+                "The following are NOT commitments and must be left out: questions; hypotheticals and "
+                "conditionals ('I might', 'if I ever'); anything they are asking YOU to do; things they "
+                "already did; general wishes or values with no action ('I want to be healthier'); and "
+                "anything a third party is doing. When unsure, leave it out — a missed commitment costs "
+                "nothing, an invented one is an unwanted reminder. "
+                "For due_hint, copy the user's own timing words ('Friday', 'this week', 'tomorrow'); use \"\" if they gave none. "
                 "Output ONLY a valid JSON object matching this schema exactly (do not wrap in markdown): "
-                '{"semantic_facts": [{"fact": "str", "category": "str", "entity": "str"}], "procedural_workflows": [{"name": "str", "description": "str", "steps": ["str"]}], "user_profile": {"preferred_language": "str", "asking_tone": "str", "user_style": "str"}}'
+                '{"semantic_facts": [{"fact": "str", "category": "str", "entity": "str"}], "procedural_workflows": [{"name": "str", "description": "str", "steps": ["str"]}], "commitments": [{"description": "str", "due_hint": "str"}], "user_profile": {"preferred_language": "str", "asking_tone": "str", "user_style": "str"}}'
             )
         )
         
@@ -66,10 +80,39 @@ async def extract_memories_background(message: str, user_id: str, thread_id: str
         data = json.loads(raw_output.strip())
         result = MemoryExtractionResult(**data)
         
+        newly_learned = []
         for fact in result.semantic_facts:
-            MemoryStore.add_semantic(fact.fact, fact.category, fact.entity, user_id=user_id, session_id=thread_id)
+            fact_id = MemoryStore.add_semantic(
+                fact.fact, fact.category, fact.entity, user_id=user_id, session_id=thread_id
+            )
+            # None means it was a duplicate we just reinforced — a fact can't
+            # contradict itself, so there is nothing to review.
+            if fact_id:
+                newly_learned.append({"id": fact_id, "fact": fact.fact, "entity": fact.entity})
         for workflow in result.procedural_workflows:
             MemoryStore.add_procedural(workflow.name, workflow.description, workflow.steps, user_id=user_id, session_id=thread_id)
+
+        # Open loops: record new commitments, and close any this message reports
+        # finishing. Both are best-effort — never at the cost of the message.
+        try:
+            from agent.open_loops import add_open_loop, detect_closure
+            for c in result.commitments:
+                add_open_loop(
+                    c.description, user_id=user_id, session_id=thread_id,
+                    due_hint=(c.due_hint or "").strip() or None,
+                )
+            await detect_closure(message, user_id)
+        except Exception as e:
+            print(f"⚠️  Open loop pass failed: {e}")
+
+        # Belief revision: does anything new contradict what we already believed?
+        # Runs after storage so a failure here can never cost us the fact itself.
+        if newly_learned:
+            try:
+                from agent.contradiction import review_new_facts
+                await review_new_facts(newly_learned, user_id)
+            except Exception as e:
+                print(f"⚠️  Belief revision pass failed: {e}")
 
         # Update user profile
         from database import SessionLocal, UserProfile

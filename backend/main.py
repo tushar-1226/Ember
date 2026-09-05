@@ -117,7 +117,7 @@ async def delete_account(user_id: str = Depends(get_current_user)):
     """Permanently delete this account and everything it owns. Irreversible."""
     from database import (
         SemanticFact, ProceduralWorkflow, MemoryEmbedding, DocumentChunk,
-        Resurfacing, UserConnection, AmbientEvent, FlowerSettings,
+        Resurfacing, UserConnection, AmbientEvent, FlowerSettings, OpenLoop,
     )
     with SessionLocal() as db:
         session_ids = [r[0] for r in db.query(ChatSession.id).filter(ChatSession.user_id == user_id).all()]
@@ -132,6 +132,7 @@ async def delete_account(user_id: str = Depends(get_current_user)):
         db.query(ProceduralWorkflow).filter(ProceduralWorkflow.user_id == user_id).delete(synchronize_session=False)
         db.query(TokenUsage).filter(TokenUsage.user_id == user_id).delete(synchronize_session=False)
         db.query(Resurfacing).filter(Resurfacing.user_id == user_id).delete(synchronize_session=False)
+        db.query(OpenLoop).filter(OpenLoop.user_id == user_id).delete(synchronize_session=False)
         db.query(UserConnection).filter(UserConnection.user_id == user_id).delete(synchronize_session=False)
         db.query(AmbientEvent).filter(AmbientEvent.user_id == user_id).delete(synchronize_session=False)
         db.query(FlowerSettings).filter(FlowerSettings.user_id == user_id).delete(synchronize_session=False)
@@ -367,10 +368,15 @@ class CorrectionRequest(BaseModel):
 
 @app.post("/memory/{memory_id}/correct")
 async def correct_memory(memory_id: str, payload: CorrectionRequest, user_id: str = Depends(get_current_user)):
-    ok = MemoryStore.correct_memory(memory_id, payload.correction, user_id)
-    if not ok:
-        raise HTTPException(status_code=404, detail="Memory not found.")
-    return {"status": "success"}
+    # Correcting a semantic fact creates a new version, so the memory's id
+    # changes — hand it back rather than leaving the caller pointing at the
+    # superseded row.
+    new_id = MemoryStore.correct_memory(memory_id, payload.correction, user_id)
+    if not new_id:
+        raise HTTPException(
+            status_code=404, detail="Memory not found, or no longer the current version."
+        )
+    return {"status": "success", "id": new_id}
 
 # ---- Regenerate & Edit ----
 class RegenerateRequest(BaseModel):
@@ -768,8 +774,19 @@ async def chat_stream(request: Request, body: ChatRequest, user_id: str = Depend
             # was true when this reply was generated, not a live pointer (so
             # it stays accurate even if the underlying memory later changes
             # or is forgotten).
+            #
+            # NOTE: `id` here must be the *source memory* id (semantic_facts /
+            # procedural_workflows), not `m["id"]` — that one is the
+            # memory_embeddings row id, which nothing else in the app can
+            # resolve, so chips built from it can't link back to anything.
             provenance = [
-                {"id": m["id"], "memory_type": m["memory_type"], "content": m["content"], "timestamp": m.get("timestamp")}
+                {
+                    "id": m["memory_id"],
+                    "memory_type": m["memory_type"],
+                    "content": m["content"],
+                    "timestamp": m.get("timestamp"),
+                    "session_id": m.get("session_id"),
+                }
                 for m in used_memories
             ] if used_memories else None
 
@@ -834,18 +851,28 @@ async def memory_lab(q: str, top_k: int = 5, user_id: str = Depends(get_current_
 @app.get("/memory/stats")
 async def get_memory_stats(user_id: str = Depends(get_current_user)):
     """Get memory statistics for the dashboard, scoped to this user."""
-    from database import SemanticFact, ProceduralWorkflow
+    from database import SemanticFact, ProceduralWorkflow, active_facts_clause
     with SessionLocal() as db:
-        semantic_count = db.query(func.count(SemanticFact.id)).filter(SemanticFact.user_id == user_id).scalar() or 0
+        # Superseded facts are history, not beliefs — counting them would tell
+        # the user Ember knows more about them than it acts on.
+        active = (SemanticFact.user_id == user_id, active_facts_clause())
+        semantic_count = db.query(func.count(SemanticFact.id)).filter(*active).scalar() or 0
         procedural_count = db.query(func.count(ProceduralWorkflow.id)).filter(ProceduralWorkflow.user_id == user_id).scalar() or 0
 
-        oldest = db.query(func.min(SemanticFact.timestamp)).filter(SemanticFact.user_id == user_id).scalar()
-        newest = db.query(func.max(SemanticFact.timestamp)).filter(SemanticFact.user_id == user_id).scalar()
-        avg_conf = db.query(func.avg(SemanticFact.confidence)).filter(SemanticFact.user_id == user_id).scalar()
+        oldest = db.query(func.min(SemanticFact.timestamp)).filter(*active).scalar()
+        newest = db.query(func.max(SemanticFact.timestamp)).filter(*active).scalar()
+        avg_conf = db.query(func.avg(SemanticFact.confidence)).filter(*active).scalar()
+        revised_count = (
+            db.query(func.count(SemanticFact.id))
+            .filter(SemanticFact.user_id == user_id, SemanticFact.status == "superseded")
+            .scalar()
+            or 0
+        )
 
         return {
             "semantic_count": semantic_count,
             "procedural_count": procedural_count,
+            "revised_count": revised_count,
             "oldest_memory": oldest.isoformat() if oldest else None,
             "newest_memory": newest.isoformat() if newest else None,
             "avg_confidence": round(avg_conf, 3) if avg_conf else None
@@ -854,10 +881,14 @@ async def get_memory_stats(user_id: str = Depends(get_current_user)):
 @app.get("/memory/graph")
 async def get_memory_graph(user_id: str = Depends(get_current_user)):
     """Returns semantic facts formatted for a force-directed graph visualization."""
-    from database import SemanticFact
+    from database import SemanticFact, active_facts_clause
     with SessionLocal() as db:
-        facts = db.query(SemanticFact).filter(SemanticFact.user_id == user_id).all()
-        
+        facts = (
+            db.query(SemanticFact)
+            .filter(SemanticFact.user_id == user_id, active_facts_clause())
+            .all()
+        )
+
         nodes = []
         links = []
         categories = set()
@@ -890,13 +921,25 @@ async def get_memory_graph(user_id: str = Depends(get_current_user)):
         return {"nodes": nodes, "links": links}
 
 @app.get("/memory/facts")
-async def list_semantic_facts(skip: int = 0, limit: int = 100, session_id: Optional[str] = None, user_id: str = Depends(get_current_user)):
+async def list_semantic_facts(
+    skip: int = 0,
+    limit: int = 100,
+    session_id: Optional[str] = None,
+    include_superseded: bool = False,
+    user_id: str = Depends(get_current_user),
+):
     """List semantic facts for the dashboard. Pass `session_id` to scope to
     facts noticed during one specific conversation (used by the "what Ember
-    is noticing" strip)."""
-    from database import SemanticFact
+    is noticing" strip).
+
+    Superseded facts are excluded by default — this endpoint answers "what does
+    Ember believe about me", and a corrected belief is no longer an answer to
+    that. Pass `include_superseded=true` to see the full record."""
+    from database import SemanticFact, active_facts_clause
     with SessionLocal() as db:
         query = db.query(SemanticFact).filter(SemanticFact.user_id == user_id)
+        if not include_superseded:
+            query = query.filter(active_facts_clause())
         if session_id:
             query = query.filter(SemanticFact.session_id == session_id)
         facts = query.order_by(SemanticFact.timestamp.desc()).offset(skip).limit(limit).all()
@@ -953,13 +996,305 @@ async def pin_semantic_fact(fact_id: str, payload: PinRequest, user_id: str = De
         db.commit()
     return {"status": "success", "pinned": payload.pinned}
 
+# ---- Open loops: commitments waiting to be closed ----
+
+@app.get("/loops")
+async def list_loops(user_id: str = Depends(get_current_user)):
+    """Everything the user said they'd do and hasn't closed yet, most urgent first."""
+    from agent.open_loops import list_open
+    return list_open(user_id)
+
+
+class LoopResolution(BaseModel):
+    status: str  # done | dropped
+
+
+@app.post("/loops/{loop_id}/resolve")
+async def resolve_loop(
+    loop_id: str, payload: LoopResolution, user_id: str = Depends(get_current_user)
+):
+    """Close a commitment — finished, or deliberately let go."""
+    from agent.open_loops import resolve
+    if payload.status not in {"done", "dropped"}:
+        raise HTTPException(status_code=400, detail="status must be done or dropped.")
+    if not resolve(loop_id, payload.status, user_id):
+        raise HTTPException(status_code=404, detail="Open loop not found.")
+    return {"status": "success", "resolution": payload.status}
+
+
+# ---- Belief revision: what changed, and which version is true ----
+
+def _fact_brief(f) -> dict:
+    """The shape every revision/history response returns a fact in."""
+    return {
+        "id": f.id,
+        "fact": f.fact,
+        "category": f.category,
+        "entity": f.entity,
+        "confidence": f.confidence,
+        "status": f.status or "active",
+        "created_at": f.created_at.isoformat() if f.created_at else None,
+        "timestamp": f.timestamp.isoformat() if f.timestamp else None,
+        "superseded_at": f.superseded_at.isoformat() if f.superseded_at else None,
+        "supersedes_id": f.supersedes_id,
+    }
+
+
+@app.get("/memory/revisions")
+async def list_revisions(user_id: str = Depends(get_current_user)):
+    """Beliefs that changed and haven't been confirmed yet — the garden's
+    "this changed" review. Ember has already acted on the newer version; this
+    is the user's chance to say it got it backwards."""
+    from database import SemanticFact
+    with SessionLocal() as db:
+        revised = (
+            db.query(SemanticFact)
+            .filter(
+                SemanticFact.user_id == user_id,
+                SemanticFact.supersedes_id.isnot(None),
+                SemanticFact.revision_ack.isnot(True),
+            )
+            .order_by(SemanticFact.created_at.desc())
+            .all()
+        )
+        if not revised:
+            return []
+
+        previous = {
+            f.id: f
+            for f in db.query(SemanticFact)
+            .filter(SemanticFact.id.in_([r.supersedes_id for r in revised]))
+            .all()
+        }
+        return [
+            {"current": _fact_brief(r), "previous": _fact_brief(previous[r.supersedes_id])}
+            for r in revised
+            if r.supersedes_id in previous
+        ]
+
+
+@app.get("/memory/facts/{fact_id}/history")
+async def get_fact_history(fact_id: str, user_id: str = Depends(get_current_user)):
+    """Every version of one belief, oldest first — the timeline behind a fact."""
+    from database import SemanticFact
+    with SessionLocal() as db:
+        fact = (
+            db.query(SemanticFact)
+            .filter(SemanticFact.id == fact_id, SemanticFact.user_id == user_id)
+            .first()
+        )
+        if not fact:
+            raise HTTPException(status_code=404, detail="Memory not found.")
+
+        # Walk forward to the newest version, then back down the chain. The
+        # `seen` guard is not paranoia: a keep_old resolve relinks rows, and a
+        # cycle here would hang the request.
+        seen = {fact.id}
+        newest = fact
+        while True:
+            nxt = (
+                db.query(SemanticFact)
+                .filter(
+                    SemanticFact.supersedes_id == newest.id,
+                    SemanticFact.user_id == user_id,
+                )
+                .first()
+            )
+            if not nxt or nxt.id in seen:
+                break
+            seen.add(nxt.id)
+            newest = nxt
+
+        chain = [newest]
+        cursor = newest
+        while cursor.supersedes_id:
+            prev = (
+                db.query(SemanticFact)
+                .filter(
+                    SemanticFact.id == cursor.supersedes_id,
+                    SemanticFact.user_id == user_id,
+                )
+                .first()
+            )
+            if not prev or prev.id in {c.id for c in chain}:
+                break
+            chain.append(prev)
+            cursor = prev
+
+        return [_fact_brief(f) for f in reversed(chain)]
+
+
+class RevisionResolution(BaseModel):
+    choice: str  # keep_new | keep_old | both
+
+
+@app.post("/memory/facts/{fact_id}/resolve")
+async def resolve_revision(
+    fact_id: str, payload: RevisionResolution, user_id: str = Depends(get_current_user)
+):
+    """Settle a detected contradiction. `fact_id` is the newer fact.
+
+    keep_new — the change is right; the old version stays as history.
+    keep_old  — Ember got it backwards; roll the belief back.
+    both      — both are true after all; the supersede link becomes a plain
+                relation and neither version is hidden.
+    """
+    if payload.choice not in {"keep_new", "keep_old", "both"}:
+        raise HTTPException(status_code=400, detail="choice must be keep_new, keep_old, or both.")
+
+    from database import SemanticFact
+    with SessionLocal() as db:
+        new = (
+            db.query(SemanticFact)
+            .filter(SemanticFact.id == fact_id, SemanticFact.user_id == user_id)
+            .first()
+        )
+        if not new or not new.supersedes_id:
+            raise HTTPException(status_code=404, detail="No pending revision for this memory.")
+        old = (
+            db.query(SemanticFact)
+            .filter(SemanticFact.id == new.supersedes_id, SemanticFact.user_id == user_id)
+            .first()
+        )
+        if not old:
+            raise HTTPException(status_code=404, detail="Superseded memory not found.")
+
+        if payload.choice == "keep_new":
+            old.status = "superseded"
+            old.superseded_at = old.superseded_at or datetime.utcnow()
+        elif payload.choice == "keep_old":
+            # Reverse the direction rather than deleting anything: the user's
+            # correction is itself part of the record.
+            old.status = "active"
+            old.superseded_at = None
+            new.status = "superseded"
+            new.superseded_at = datetime.utcnow()
+            new.supersedes_id = None
+            old.supersedes_id = new.id
+            old.revision_ack = True
+        else:  # both
+            old.status = "active"
+            old.superseded_at = None
+
+        new.revision_ack = True
+        db.commit()
+        return {"status": "success", "choice": payload.choice}
+
+
+# How much of each surrounding message to send back with a provenance
+# click-through — enough to recognize the moment, not a whole transcript.
+SOURCE_EXCERPT_CHARS = 1200
+
+
+@app.get("/memory/facts/{fact_id}/source")
+async def get_memory_source(fact_id: str, user_id: str = Depends(get_current_user)):
+    """The conversation moment a memory was learned in — the click-through
+    behind a provenance chip, answering "why do you know this?".
+
+    Returns the memory plus a short window of messages around the point it was
+    extracted. Memories stored before session provenance existed, or whose
+    thread has since been deleted, resolve to an empty window instead of a 404:
+    the memory itself is still worth showing, we just can't cite it.
+    """
+    from database import SemanticFact, ProceduralWorkflow
+
+    with SessionLocal() as db:
+        memory_type = "semantic"
+        record = (
+            db.query(SemanticFact)
+            .filter(SemanticFact.id == fact_id, SemanticFact.user_id == user_id)
+            .first()
+        )
+        if record:
+            content = record.fact
+            category, entity = record.category, record.entity
+        else:
+            memory_type = "procedural"
+            record = (
+                db.query(ProceduralWorkflow)
+                .filter(ProceduralWorkflow.id == fact_id, ProceduralWorkflow.user_id == user_id)
+                .first()
+            )
+            if not record:
+                raise HTTPException(status_code=404, detail="Memory not found.")
+            content = record.description or record.name
+            category, entity = None, record.name
+
+        # Anchor on the *origin*, not `timestamp`/`session_id` — those track the
+        # latest reinforcement (dedup, correction, garden "keep" all bump them),
+        # so citing them would point at the wrong moment for any fact Ember has
+        # heard more than once.
+        learned_at = record.created_at or record.timestamp
+        origin_session_id = record.origin_session_id or record.session_id
+
+        payload = {
+            "id": record.id,
+            "memory_type": memory_type,
+            "content": content,
+            "category": category,
+            "entity": entity,
+            "confidence": record.confidence,
+            "timestamp": learned_at.isoformat() if learned_at else None,
+            "last_reinforced": record.timestamp.isoformat() if record.timestamp else None,
+            "session_id": origin_session_id,
+            "session_title": None,
+            "messages": [],
+        }
+
+        if not origin_session_id:
+            return payload
+
+        session = db.query(ChatSession).filter(ChatSession.id == origin_session_id).first()
+        # A thread owned by someone else can't be this user's provenance; treat
+        # it as uncitable rather than leaking its messages.
+        if session:
+            if session.user_id != user_id:
+                payload["session_id"] = None
+                return payload
+            payload["session_title"] = session.title
+
+        messages = (
+            db.query(ChatMessage)
+            .filter(ChatMessage.session_id == origin_session_id)
+            .order_by(ChatMessage.timestamp.asc())
+            .all()
+        )
+        if not messages:
+            return payload
+
+        # Extraction runs as a background task, so the memory's timestamp lands
+        # slightly *after* the message that produced it — anchor on the last
+        # message at or before it, then include one either side for context.
+        anchor_idx = 0
+        if learned_at:
+            for i, m in enumerate(messages):
+                if m.timestamp and m.timestamp <= learned_at:
+                    anchor_idx = i
+                else:
+                    break
+
+        window = messages[max(0, anchor_idx - 1): anchor_idx + 2]
+        payload["messages"] = [
+            {
+                "id": m.id,
+                "role": m.role,
+                "content": (m.content or "")[:SOURCE_EXCERPT_CHARS],
+                "truncated": len(m.content or "") > SOURCE_EXCERPT_CHARS,
+                "timestamp": m.timestamp.isoformat() if m.timestamp else None,
+                "is_anchor": m.id == messages[anchor_idx].id,
+            }
+            for m in window
+        ]
+        return payload
+
+
 FADING_THRESHOLD = 0.3
 
 @app.get("/memory/fading")
 async def list_fading_memories(user_id: str = Depends(get_current_user)):
     """Memories quietly weakening — not yet gone, worth a deliberate keep/release
     instead of letting the decay sweep silently prune them."""
-    from database import SemanticFact
+    from database import SemanticFact, active_facts_clause
     from sqlalchemy import or_
     with SessionLocal() as db:
         facts = (
@@ -967,6 +1302,7 @@ async def list_fading_memories(user_id: str = Depends(get_current_user)):
             .filter(
                 SemanticFact.user_id == user_id,
                 SemanticFact.pinned.isnot(True),
+                active_facts_clause(),
                 or_(SemanticFact.confidence < FADING_THRESHOLD, SemanticFact.strength < FADING_THRESHOLD),
             )
             .order_by(SemanticFact.last_accessed.asc())

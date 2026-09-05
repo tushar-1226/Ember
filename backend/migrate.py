@@ -50,6 +50,30 @@ commands = [
     "ALTER TABLE procedural_workflows ADD COLUMN IF NOT EXISTS session_id VARCHAR;",
     "CREATE INDEX IF NOT EXISTS ix_semantic_facts_session_id ON semantic_facts (session_id);",
     "CREATE INDEX IF NOT EXISTS ix_procedural_workflows_session_id ON procedural_workflows (session_id);",
+    # Provenance click-through ("why do you know this?") needs the moment a
+    # memory was FIRST learned. `timestamp`/`session_id` can't serve that: they
+    # are bumped every time the fact is re-derived, corrected, or kept. Backfill
+    # from the existing values — the best approximation available for old rows.
+    "ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS created_at TIMESTAMP;",
+    "ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS origin_session_id VARCHAR;",
+    "UPDATE semantic_facts SET created_at = timestamp WHERE created_at IS NULL;",
+    "UPDATE semantic_facts SET origin_session_id = session_id WHERE origin_session_id IS NULL;",
+    "ALTER TABLE procedural_workflows ADD COLUMN IF NOT EXISTS created_at TIMESTAMP;",
+    "ALTER TABLE procedural_workflows ADD COLUMN IF NOT EXISTS origin_session_id VARCHAR;",
+    "UPDATE procedural_workflows SET created_at = timestamp WHERE created_at IS NULL;",
+    "UPDATE procedural_workflows SET origin_session_id = session_id WHERE origin_session_id IS NULL;",
+    "CREATE INDEX IF NOT EXISTS ix_semantic_facts_origin_session_id ON semantic_facts (origin_session_id);",
+    "CREATE INDEX IF NOT EXISTS ix_procedural_workflows_origin_session_id ON procedural_workflows (origin_session_id);",
+    # Belief revision: a changed fact supersedes the old one instead of
+    # overwriting it, so the user keeps a timeline of what they believed when.
+    "ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS status VARCHAR DEFAULT 'active';",
+    "ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS supersedes_id VARCHAR;",
+    "ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS superseded_at TIMESTAMP;",
+    "ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS revision_ack BOOLEAN DEFAULT FALSE;",
+    "UPDATE semantic_facts SET status = 'active' WHERE status IS NULL;",
+    "UPDATE semantic_facts SET revision_ack = FALSE WHERE revision_ack IS NULL;",
+    "CREATE INDEX IF NOT EXISTS ix_semantic_facts_status ON semantic_facts (status);",
+    "CREATE INDEX IF NOT EXISTS ix_semantic_facts_supersedes_id ON semantic_facts (supersedes_id);",
 ]
 
 with engine.connect() as conn:

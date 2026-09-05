@@ -6,7 +6,7 @@ from typing import List, Dict, Any, Optional
 from datetime import datetime
 
 from sqlalchemy import func
-from database import SessionLocal, SemanticFact, ProceduralWorkflow, MemoryEmbedding, DocumentChunk, redis_client
+from database import SessionLocal, SemanticFact, ProceduralWorkflow, MemoryEmbedding, DocumentChunk, redis_client, active_facts_clause
 
 # Embedding configuration
 EMBED_API_KEY = os.getenv("NEMOTRON_API_KEY", "")
@@ -79,6 +79,22 @@ def get_query_embedding(text: str) -> Optional[List[float]]:
     return None
 
 
+def _superseded_fact_ids(db, user_id: str):
+    """Subquery of this user's superseded fact ids.
+
+    Vector search runs over `memory_embeddings`, which has no notion of belief
+    status, so the exclusion has to be applied at query time. Embeddings for
+    superseded facts are deliberately left in place — if the user restores the
+    older version, it becomes retrievable again with no re-embedding.
+    """
+    return (
+        db.query(SemanticFact.id)
+        .filter(SemanticFact.user_id == user_id, SemanticFact.status == "superseded")
+        .subquery()
+        .select()
+    )
+
+
 class MemoryStore:
     # ------------------------------------------------------------------------
     # SENSORY BUFFER (Redis)
@@ -129,7 +145,11 @@ class MemoryStore:
     @staticmethod
     def get_semantic(user_id: str) -> List[Dict[str, Any]]:
         with SessionLocal() as db:
-            facts = db.query(SemanticFact).filter(SemanticFact.user_id == user_id).all()
+            facts = (
+                db.query(SemanticFact)
+                .filter(SemanticFact.user_id == user_id, active_facts_clause())
+                .all()
+            )
             return [
                 {
                     "id": f.id,
@@ -144,7 +164,10 @@ class MemoryStore:
             ]
 
     @staticmethod
-    def add_semantic(fact: str, category: str, entity: str, user_id: str, confidence: float = 1.0, session_id: Optional[str] = None) -> None:
+    def add_semantic(fact: str, category: str, entity: str, user_id: str, confidence: float = 1.0, session_id: Optional[str] = None) -> Optional[str]:
+        """Store a semantic fact. Returns the new fact's id, or None when the
+        fact was a duplicate and merely reinforced an existing row — callers use
+        that to tell "newly learned" from "heard again"."""
         with SessionLocal() as db:
             # Dedup: the extractor runs on every message, so the same fact
             # ("The user's name is Tushar") is re-derived constantly. If we
@@ -160,10 +183,18 @@ class MemoryStore:
                 existing.confidence = max(existing.confidence or 0.0, confidence)
                 if session_id:
                     existing.session_id = session_id
+                    # Origin is write-once: re-deriving a fact in a later thread
+                    # reinforces it, it doesn't change where it was learned.
+                    # Only fill in when we never recorded one.
+                    if not existing.origin_session_id:
+                        existing.origin_session_id = session_id
+                if not existing.created_at:
+                    existing.created_at = existing.timestamp
                 db.commit()
-                return
+                return None
 
             fact_id = str(uuid.uuid4())
+            now = datetime.utcnow()
             new_fact = SemanticFact(
                 id=fact_id,
                 user_id=user_id,
@@ -171,14 +202,17 @@ class MemoryStore:
                 category=category,
                 entity=entity,
                 confidence=confidence,
-                timestamp=datetime.utcnow(),
+                timestamp=now,
                 session_id=session_id,
+                created_at=now,
+                origin_session_id=session_id,
             )
             db.add(new_fact)
             db.commit()
 
         # Embed asynchronously (fire-and-forget in background)
         MemoryStore.embed_and_store(fact_id, "semantic", f"{entity}: {fact} (category: {category})", user_id=user_id)
+        return fact_id
 
     # ------------------------------------------------------------------------
     # PROCEDURAL MEMORY (Postgres)
@@ -204,6 +238,7 @@ class MemoryStore:
     def add_procedural(name: str, description: str, steps: List[str], user_id: str, confidence: float = 1.0, session_id: Optional[str] = None) -> None:
         workflow_id = str(uuid.uuid4())
         with SessionLocal() as db:
+            now = datetime.utcnow()
             new_workflow = ProceduralWorkflow(
                 id=workflow_id,
                 user_id=user_id,
@@ -211,9 +246,11 @@ class MemoryStore:
                 description=description,
                 steps=steps,
                 confidence=confidence,
-                timestamp=datetime.utcnow(),
+                timestamp=now,
                 enabled=True,
                 session_id=session_id,
+                created_at=now,
+                origin_session_id=session_id,
             )
             db.add(new_workflow)
             db.commit()
@@ -238,26 +275,38 @@ class MemoryStore:
             distance_col = MemoryEmbedding.embedding.cosine_distance(query_emb).label("distance")
             rows = (
                 db.query(MemoryEmbedding, distance_col)
-                .filter(MemoryEmbedding.user_id == user_id)
+                .filter(
+                    MemoryEmbedding.user_id == user_id,
+                    # Filter *before* the limit, otherwise a superseded fact
+                    # would eat one of the top_k slots and silently shrink the
+                    # result set instead of being replaced.
+                    ~MemoryEmbedding.memory_id.in_(_superseded_fact_ids(db, user_id)),
+                )
                 .order_by(distance_col)
                 .limit(top_k)
                 .all()
             )
 
             for row, distance in rows:
-                # Fetch the source memory for confidence + provenance info
+                # Fetch the source memory for confidence + provenance info.
+                # `session_id` rides along so a provenance chip can link back to
+                # the conversation the memory was actually learned in — it costs
+                # nothing here, we already have the source row loaded.
                 confidence = 1.0
                 timestamp = None
+                session_id = None
                 if row.memory_type == "semantic":
                     source = db.query(SemanticFact).filter(SemanticFact.id == row.memory_id).first()
                     if source:
                         confidence = source.confidence or 1.0
                         timestamp = source.timestamp
+                        session_id = source.session_id
                 elif row.memory_type == "procedural":
                     source = db.query(ProceduralWorkflow).filter(ProceduralWorkflow.id == row.memory_id).first()
                     if source:
                         confidence = source.confidence or 1.0
                         timestamp = source.timestamp
+                        session_id = source.session_id
 
                 results.append({
                     "id": row.id,
@@ -266,6 +315,7 @@ class MemoryStore:
                     "content": row.content,
                     "confidence": confidence,
                     "timestamp": timestamp.isoformat() if timestamp else None,
+                    "session_id": session_id,
                     "similarity": round(max(0.0, 1.0 - min(float(distance), 1.0)), 4),
                 })
 
@@ -287,7 +337,10 @@ class MemoryStore:
             distance_col = MemoryEmbedding.embedding.cosine_distance(query_emb).label("distance")
             rows = (
                 db.query(MemoryEmbedding, distance_col)
-                .filter(MemoryEmbedding.user_id == user_id)
+                .filter(
+                    MemoryEmbedding.user_id == user_id,
+                    ~MemoryEmbedding.memory_id.in_(_superseded_fact_ids(db, user_id)),
+                )
                 .order_by(distance_col)
                 .limit(pool_size)
                 .all()
@@ -371,27 +424,67 @@ class MemoryStore:
     # MEMORY CORRECTION
     # ------------------------------------------------------------------------
     @staticmethod
-    def correct_memory(memory_id: str, correction: str, user_id: str) -> bool:
-        """Apply a user correction to an existing memory record they own. Returns
-        False (no-op) if the memory doesn't exist or belongs to someone else."""
+    def correct_memory(memory_id: str, correction: str, user_id: str) -> Optional[str]:
+        """Apply a user correction to a memory they own.
+
+        A correction is a belief change like any other, so a semantic fact is
+        *versioned*, not edited: the corrected text becomes a new active row
+        superseding the original, and the original stays as history. Returns the
+        id the memory now lives under — which for a semantic fact is a NEW id,
+        so callers holding the old one must update it. Returns None if the
+        memory doesn't exist or belongs to someone else.
+        """
         with SessionLocal() as db:
             # Try semantic fact first
             fact = db.query(SemanticFact).filter(
                 SemanticFact.id == memory_id, SemanticFact.user_id == user_id
             ).first()
             if fact:
-                fact.fact = correction
-                fact.confidence = 0.9  # User-corrected confidence
-                fact.timestamp = datetime.utcnow()
+                # Correcting a version that has already been superseded would
+                # fork the timeline: two active facts claiming the same
+                # predecessor, and a history walk that has to pick a branch
+                # arbitrarily. Only the current version is correctable.
+                if fact.status == "superseded":
+                    print(f" Semantic fact {memory_id} is superseded; correct the current version instead.")
+                    return None
+
+                now = datetime.utcnow()
+                new_id = str(uuid.uuid4())
+                # Carry the lifecycle state across: correcting the wording of a
+                # pinned memory shouldn't quietly unpin it, and the belief still
+                # originated in whatever conversation first taught it.
+                revised = SemanticFact(
+                    id=new_id,
+                    user_id=user_id,
+                    fact=correction,
+                    category=fact.category,
+                    entity=fact.entity,
+                    confidence=0.9,  # User-corrected confidence
+                    strength=fact.strength,
+                    decay_rate=fact.decay_rate,
+                    pinned=fact.pinned,
+                    last_accessed=now,
+                    timestamp=now,
+                    created_at=now,
+                    session_id=fact.session_id,
+                    origin_session_id=fact.origin_session_id,
+                    status="active",
+                    supersedes_id=fact.id,
+                    # The user made this change themselves — there's nothing to
+                    # ask them to confirm, so it never enters the review queue.
+                    revision_ack=True,
+                )
+                entity, category = fact.entity, fact.category
+                fact.status = "superseded"
+                fact.superseded_at = now
+                db.add(revised)
                 db.commit()
-                # Re-embed the corrected memory
-                emb = db.query(MemoryEmbedding).filter(MemoryEmbedding.memory_id == memory_id).first()
-                if emb:
-                    db.delete(emb)
-                    db.commit()
-                MemoryStore.embed_and_store(memory_id, "semantic", f"{fact.entity}: {correction} (category: {fact.category})", user_id=user_id)
-                print(f" Semantic fact {memory_id} corrected.")
-                return True
+                # The old row's embedding is deliberately left in place: it is
+                # excluded from retrieval while superseded, and restoring that
+                # version costs nothing.
+                MemoryStore.embed_and_store(new_id, "semantic", f"{entity}: {correction} (category: {category})", user_id=user_id)
+                print(f" Semantic fact {memory_id} corrected -> {new_id}.")
+                return new_id
 
             # Try procedural workflow
             workflow = db.query(ProceduralWorkflow).filter(
@@ -408,8 +501,10 @@ class MemoryStore:
                     db.commit()
                 steps_text = " → ".join(workflow.steps) if workflow.steps else ""
                 MemoryStore.embed_and_store(memory_id, "procedural", f"{workflow.name}: {correction}. Steps: {steps_text}", user_id=user_id)
+                # Procedural workflows carry no revision columns, so these are
+                # still corrected in place — they keep their id.
                 print(f" Procedural workflow {memory_id} corrected.")
-                return True
+                return memory_id
 
             print(f" Memory {memory_id} not found (or not owned by this user) for correction.")
-            return False
+            return None

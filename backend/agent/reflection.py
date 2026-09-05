@@ -13,7 +13,7 @@ import asyncio
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any
 
-from database import SessionLocal, User, SemanticFact, ChatMessage, ChatSession, WeeklyReflection
+from database import SessionLocal, User, SemanticFact, ChatMessage, ChatSession, WeeklyReflection, active_facts_clause
 
 REFLECTION_SWEEP_SECONDS = int(os.getenv("REFLECTION_SWEEP_SECONDS", "3600"))
 REFLECTION_PERIOD_DAYS = 7
@@ -69,7 +69,11 @@ async def generate_weekly_reflection(user_id: str) -> Optional[Dict[str, Any]]:
     with SessionLocal() as db:
         facts = (
             db.query(SemanticFact)
-            .filter(SemanticFact.user_id == user_id, SemanticFact.timestamp >= week_start)
+            .filter(
+                SemanticFact.user_id == user_id,
+                SemanticFact.timestamp >= week_start,
+                active_facts_clause(),
+            )
             .order_by(SemanticFact.timestamp.asc())
             .all()
         )

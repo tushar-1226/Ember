@@ -149,6 +149,8 @@ export type EpisodicMemory = {
 export type MemoryStats = {
   semantic_count: number;
   procedural_count: number;
+  /** Beliefs that have been replaced by a newer version. */
+  revised_count?: number;
   oldest_memory: string | null;
   newest_memory: string | null;
   avg_confidence: number | null;
@@ -156,13 +158,48 @@ export type MemoryStats = {
 
 export type ChatSummary = { id: string; title: string; updated_at: string };
 
-/** A memory Ember drew on to answer — the "why I know this" provenance chip. */
+/** A memory Ember drew on to answer — the "why I know this" provenance chip.
+ * `id` is the source memory id (semantic_facts / procedural_workflows), so it
+ * can be resolved back to the conversation it was learned in. */
 export type UsedMemory = {
   id: string;
   memory_type: string;
   content: string;
   timestamp: string | null;
+  session_id?: string | null;
 };
+
+/** One message from the exchange a memory was extracted from. */
+export type MemorySourceMessage = {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  truncated: boolean;
+  timestamp: string | null;
+  is_anchor: boolean;
+};
+
+/** The conversation moment behind a memory — the provenance click-through.
+ * `messages` is empty when the memory predates session provenance or its
+ * thread has since been deleted. */
+export type MemorySource = {
+  id: string;
+  memory_type: string;
+  content: string;
+  category: string | null;
+  entity: string | null;
+  confidence: number | null;
+  /** When the memory was first learned — what the citation cites. */
+  timestamp: string | null;
+  /** When it was most recently re-derived or reinforced. */
+  last_reinforced: string | null;
+  session_id: string | null;
+  session_title: string | null;
+  messages: MemorySourceMessage[];
+};
+
+export const getMemorySource = (id: string) =>
+  getJSON<MemorySource>(`/memory/facts/${encodeURIComponent(id)}/source`);
 
 export type ChatMessage = {
   id: string;
@@ -213,6 +250,41 @@ export async function deleteMemoryFact(id: string): Promise<void> {
   if (!res.ok) throw new Error(`delete memory fact failed: ${res.status}`);
 }
 
+// ---------------------------------------------------------------------------
+// Belief revision  (task: a fact that stopped being true)
+// ---------------------------------------------------------------------------
+
+/** One version of a belief. `status` is "active" or "superseded". */
+export type FactVersion = {
+  id: string;
+  fact: string;
+  category: string | null;
+  entity: string | null;
+  confidence: number | null;
+  status: string;
+  created_at: string | null;
+  timestamp: string | null;
+  superseded_at: string | null;
+  supersedes_id: string | null;
+};
+
+/** A change Ember noticed and acted on, awaiting the user's confirmation. */
+export type Revision = { current: FactVersion; previous: FactVersion };
+
+export const getRevisions = () => getJSON<Revision[]>("/memory/revisions");
+
+/** Every version of one belief, oldest first. */
+export const getFactHistory = (id: string) =>
+  getJSON<FactVersion[]>(`/memory/facts/${encodeURIComponent(id)}/history`);
+
+export type RevisionChoice = "keep_new" | "keep_old" | "both";
+
+export const resolveRevision = (id: string, choice: RevisionChoice) =>
+  postJSON<{ status: string; choice: string }>(
+    `/memory/facts/${encodeURIComponent(id)}/resolve`,
+    { choice }
+  );
+
 /** Memories quietly weakening — worth a deliberate keep/release. */
 export const getFadingMemories = () => getJSON<SemanticFact[]>("/memory/fading");
 
@@ -243,8 +315,10 @@ export const searchMemories = (q: string, topK = 5) =>
     { id: string; memory_type: string; content: string; confidence: number }[]
   >(`/memory/search?q=${encodeURIComponent(q)}&top_k=${topK}`);
 
+/** Correcting a semantic fact creates a new version superseding the old one,
+ * so the memory's id changes — `id` in the response is where it now lives. */
 export const correctMemory = (id: string, correction: string) =>
-  postJSON<{ status: string }>(`/memory/${id}/correct`, { correction });
+  postJSON<{ status: string; id: string }>(`/memory/${id}/correct`, { correction });
 
 export const pinMemory = (id: string, pinned: boolean) =>
   postJSON<{ status: string; pinned: boolean }>(`/memory/facts/${id}/pin`, { pinned });
@@ -276,6 +350,29 @@ export const reactToResurfacing = (id: string, reaction: ResurfacingReaction) =>
 // ---------------------------------------------------------------------------
 // Weekly Reflection  (task: the digest that shows patterns across a week)
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Open loops  (task: things you said you'd do)
+// ---------------------------------------------------------------------------
+export type OpenLoop = {
+  id: string;
+  description: string;
+  due_hint: string | null;
+  due_at: string | null;
+  overdue: boolean;
+  status: string;
+  stated_at: string | null;
+  session_id: string | null;
+  resolved_at: string | null;
+};
+
+/** Outstanding commitments, most urgent first. */
+export const getOpenLoops = () => getJSON<OpenLoop[]>("/loops");
+
+export const resolveLoop = (id: string, status: "done" | "dropped") =>
+  postJSON<{ status: string; resolution: string }>(`/loops/${encodeURIComponent(id)}/resolve`, {
+    status,
+  });
+
 export type WeeklyReflection = {
   id: string;
   week_start: string | null;

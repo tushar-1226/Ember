@@ -6,6 +6,7 @@ import { ModelPicker } from "@/components/model-picker";
 import { Sidebar } from "@/components/sidebar";
 import { CustomizePanel } from "@/components/customize-panel";
 import { MessageContent } from "@/components/message-content";
+import { MemoryCitation } from "@/components/memory-citation";
 import {
   streamChat,
   getModels,
@@ -15,6 +16,9 @@ import {
   uploadFile,
   exportChatPdf,
   getMemoryFacts,
+  getOpenLoops,
+  resolveLoop,
+  type OpenLoop,
   type ModelKey,
   type ModelInfo,
   type ChatSummary,
@@ -63,14 +67,6 @@ function makeThreadId(prefix = "reflect") {
   return `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-// Matches the Garden page's date convention for provenance chips.
-function formatMemoryDate(ts: string | null): string {
-  if (!ts) return "";
-  const d = new Date(ts);
-  if (Number.isNaN(d.getTime())) return "";
-  return ` · ${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
-}
-
 function isImage(type: string) {
   return ["png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(type.toLowerCase());
 }
@@ -96,6 +92,8 @@ export default function ReflectPage() {
   const [synthSupported, setSynthSupported] = useState(false);
   const assistantTextRef = useRef("");
   const [noticed, setNoticed] = useState<{ id: string; fact: string }[]>([]);
+  const [loops, setLoops] = useState<OpenLoop[]>([]);
+  const [loopBusyId, setLoopBusyId] = useState<string | null>(null);
   const shownFactIdsRef = useRef<Set<string>>(new Set());
   // Start with the 10pm line so server and first client render match, then
   // switch to the real hour after mount to avoid a hydration mismatch.
@@ -133,6 +131,7 @@ export default function ReflectPage() {
   useEffect(() => {
     getModels().then(setModels).catch(() => setModels([]));
     loadChats();
+    loadLoops();
     const stored = localStorage.getItem("ember_default_model") as ModelKey | null;
     if (stored) {
       setDefaultModel(stored);
@@ -205,6 +204,26 @@ export default function ReflectPage() {
         }
       }, delay);
     });
+  }
+
+  function loadLoops() {
+    getOpenLoops()
+      .then(setLoops)
+      .catch(() => {
+        /* the chat works fine without the reminder strip */
+      });
+  }
+
+  async function closeLoop(id: string, status: "done" | "dropped") {
+    setLoopBusyId(id);
+    try {
+      await resolveLoop(id, status);
+      setLoops((prev) => prev.filter((l) => l.id !== id));
+    } catch {
+      // leave it listed so the user can retry
+    } finally {
+      setLoopBusyId(null);
+    }
   }
 
   function dismissNoticed(id: string) {
@@ -378,6 +397,9 @@ export default function ReflectPage() {
       if (!temporary) {
         loadChats();
         pollForNoticedFacts(threadId);
+        // The message may have added a commitment or reported finishing one;
+        // extraction runs in the background, so give it a moment to land.
+        setTimeout(loadLoops, 4000);
       }
     }
   }
@@ -486,21 +508,7 @@ export default function ReflectPage() {
                           <>
                             <MessageContent content={m.content} />
                             {m.usedMemories && m.usedMemories.length > 0 && (
-                              <div className="mt-3 flex flex-wrap gap-1.5">
-                                {m.usedMemories.map((mem) => (
-                                  <div
-                                    key={mem.id}
-                                    title={mem.content}
-                                    className="inline-flex items-center gap-1.5 rounded-full border border-border-soft bg-surface/60 px-3 py-1 font-mono text-[11px] text-muted"
-                                  >
-                                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" aria-hidden>
-                                      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2" />
-                                      <path d="M12 7v5l3 2" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                                    </svg>
-                                    remembered{formatMemoryDate(mem.timestamp)}
-                                  </div>
-                                ))}
-                              </div>
+                              <MemoryCitation memories={m.usedMemories} />
                             )}
                           </>
                         ) : (
@@ -521,6 +529,49 @@ export default function ReflectPage() {
 
           {/* What Ember is noticing — a small, dismissible trace of facts just extracted from this conversation */}
           <AnimatePresence>
+            {loops.length > 0 && (
+              <motion.div
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: "auto" }}
+                exit={{ opacity: 0, height: 0 }}
+                className="mb-2 space-y-1.5"
+              >
+                {loops.slice(0, 3).map((l) => (
+                  <div
+                    key={l.id}
+                    className="flex items-center gap-2 rounded-lg border border-border-soft bg-raised/70 px-2.5 py-1.5 text-[12px] text-muted"
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                        l.overdue ? "bg-ember-amber" : "bg-border-soft"
+                      }`}
+                    />
+                    <span className="min-w-0 flex-1 truncate">
+                      you said you&apos;d {l.description}
+                      {l.due_hint ? ` — ${l.due_hint}` : ""}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={loopBusyId === l.id}
+                      onClick={() => closeLoop(l.id, "done")}
+                      className="shrink-0 font-mono text-[10px] uppercase tracking-widest text-faint transition-colors hover:text-foreground disabled:opacity-40"
+                    >
+                      done
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loopBusyId === l.id}
+                      onClick={() => closeLoop(l.id, "dropped")}
+                      aria-label="Drop this"
+                      className="shrink-0 text-faint transition-colors hover:text-foreground disabled:opacity-40"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </motion.div>
+            )}
+
             {noticed.length > 0 && (
               <motion.div
                 initial={{ opacity: 0, height: 0 }}

@@ -37,7 +37,25 @@ class SemanticFact(Base):
     last_accessed = Column(DateTime, default=datetime.utcnow)
     decay_rate = Column(Float, default=0.05)
     pinned = Column(Boolean, default=False)
-    session_id = Column(String, index=True, nullable=True)  # thread this fact was extracted from
+    session_id = Column(String, index=True, nullable=True)  # most recent thread this fact was noticed in
+    # `timestamp`/`session_id` above track the *latest* reinforcement — dedup in
+    # add_semantic, corrections and garden "keep" all bump them. Provenance needs
+    # the moment the fact was first learned, which those overwrite, so it gets
+    # its own immutable pair.
+    created_at = Column(DateTime, default=datetime.utcnow)
+    origin_session_id = Column(String, index=True, nullable=True)
+    # --- Belief revision -------------------------------------------------
+    # A fact that stops being true is never overwritten or deleted: the new
+    # version points back at the old one, and the old one is marked superseded
+    # so it drops out of retrieval while staying readable as history.
+    #   active     — currently believed
+    #   superseded — replaced by the fact whose supersedes_id points here
+    status = Column(String, default="active", index=True)
+    supersedes_id = Column(String, index=True, nullable=True)
+    superseded_at = Column(DateTime, nullable=True)
+    # False until the user confirms which version is true (the garden's
+    # "this changed" review). Only unacknowledged revisions are surfaced.
+    revision_ack = Column(Boolean, default=False)
 
 class ProceduralWorkflow(Base):
     __tablename__ = "procedural_workflows"
@@ -50,7 +68,10 @@ class ProceduralWorkflow(Base):
     description = Column(String)
     steps = Column(JSON)  # List of strings
     enabled = Column(Boolean, default=True)
-    session_id = Column(String, index=True, nullable=True)  # thread this workflow was extracted from
+    session_id = Column(String, index=True, nullable=True)  # most recent thread this workflow was noticed in
+    # Immutable origin, mirroring SemanticFact — see the note there.
+    created_at = Column(DateTime, default=datetime.utcnow)
+    origin_session_id = Column(String, index=True, nullable=True)
 
 class TokenUsage(Base):
     __tablename__ = "token_usage"
@@ -162,6 +183,29 @@ class Resurfacing(Base):
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
     reacted_at = Column(DateTime, nullable=True)
 
+class OpenLoop(Base):
+    """A commitment the user made out loud — "I'll email Sam Friday".
+
+    Distinct from a semantic fact: a fact is something that is true and stays
+    true, while a commitment is something that is *pending* and wants closing.
+    They decay differently, they surface for opposite reasons (a fact is worth
+    resurfacing once it's gone quiet; a commitment is worth raising precisely
+    because it hasn't), so they don't share a table or a scorer.
+    """
+    __tablename__ = "open_loops"
+    id = Column(String, primary_key=True, index=True)
+    user_id = Column(String, index=True, nullable=True)
+    session_id = Column(String, index=True, nullable=True)  # where it was said
+    description = Column(String)
+    due_hint = Column(String, nullable=True)   # the user's own words: "Friday", "this week"
+    due_at = Column(DateTime, nullable=True)   # resolved from due_hint when unambiguous
+    status = Column(String, default="open", index=True)  # open | done | dropped
+    stated_at = Column(DateTime, default=datetime.utcnow, index=True)
+    resolved_at = Column(DateTime, nullable=True)
+    # When we last raised it, so a nudge doesn't repeat every session.
+    last_surfaced_at = Column(DateTime, nullable=True)
+
+
 class UserConnection(Base):
     __tablename__ = "user_connections"
     id = Column(String, primary_key=True, index=True)
@@ -189,6 +233,20 @@ class FlowerSettings(Base):
     afternoon_window = Column(Boolean, default=False)
     evening_window = Column(Boolean, default=True)
     delivery_method = Column(String, default="desktop")
+
+from sqlalchemy import or_ as _or
+
+
+def active_facts_clause():
+    """The "currently believed" predicate for SemanticFact queries.
+
+    Superseded facts stay in the table as history but must never reach
+    retrieval, resurfacing, or reflection — asserting a belief the user has
+    already corrected is worse than having no memory of it at all. NULL counts
+    as active so rows written before this column existed still work.
+    """
+    return _or(SemanticFact.status.is_(None), SemanticFact.status == "active")
+
 
 # Initialize Redis client
 redis_client = redis.Redis.from_url(REDIS_URL, decode_responses=True)

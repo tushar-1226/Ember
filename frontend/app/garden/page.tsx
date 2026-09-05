@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Reveal } from "@/components/reveal";
+import { FactHistory } from "@/components/fact-history";
 import {
   getSemanticMemories,
   getMemoryStats,
@@ -11,10 +12,14 @@ import {
   getLatestReflection,
   getFadingMemories,
   keepMemory,
+  getRevisions,
+  resolveRevision,
   type SemanticMemory,
   type MemoryStats,
   type WeeklyReflection,
   type SemanticFact,
+  type Revision,
+  type RevisionChoice,
 } from "@/lib/api";
 
 const FADING_DISMISS_KEY = "ember_fading_dismissed_at";
@@ -52,6 +57,9 @@ export default function GardenPage() {
   const [fading, setFading] = useState<SemanticFact[]>([]);
   const [fadingDismissed, setFadingDismissed] = useState(false);
   const [fadingBusyId, setFadingBusyId] = useState<string | null>(null);
+  const [revisions, setRevisions] = useState<Revision[]>([]);
+  const [revisionBusyId, setRevisionBusyId] = useState<string | null>(null);
+  const [historyId, setHistoryId] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -72,6 +80,11 @@ export default function GardenPage() {
       .then((f) => alive && setFading(f))
       .catch(() => {
         /* same — a gentle nudge, not critical */
+      });
+    getRevisions()
+      .then((r) => alive && setRevisions(r))
+      .catch(() => {
+        /* the garden still works without the revision review */
       });
     const dismissedAt = localStorage.getItem(FADING_DISMISS_KEY);
     if (dismissedAt) {
@@ -112,6 +125,24 @@ export default function GardenPage() {
     }
   }
 
+  async function resolveOne(id: string, choice: RevisionChoice) {
+    setRevisionBusyId(id);
+    try {
+      await resolveRevision(id, choice);
+      setRevisions((prev) => prev.filter((r) => r.current.id !== id));
+      // keep_old and both change which facts are live, so the list below is
+      // now stale — refetch rather than guess at the new state.
+      if (choice !== "keep_new") {
+        const mems = await getSemanticMemories();
+        setMemories([...mems].sort((a, b) => (b.confidence ?? 1) - (a.confidence ?? 1)));
+      }
+    } catch {
+      // leave it queued so the user can retry
+    } finally {
+      setRevisionBusyId(null);
+    }
+  }
+
   function startEdit(m: SemanticMemory) {
     setEditingId(m.id);
     setEditText(m.fact);
@@ -127,8 +158,15 @@ export default function GardenPage() {
     if (!text) return;
     setBusyId(id);
     try {
-      await correctMemory(id, text);
-      setMemories((prev) => prev && prev.map((m) => (m.id === id ? { ...m, fact: text } : m)));
+      const { id: revisedId } = await correctMemory(id, text);
+      // The correction is stored as a new version, so the row's id moves with
+      // it — keep local state on the live one or pin/forget/history would all
+      // target the superseded copy.
+      setMemories((prev) =>
+        prev &&
+        prev.map((m) => (m.id === id ? { ...m, id: revisedId || m.id, fact: text } : m))
+      );
+      if (historyId === id) setHistoryId(revisedId || id);
       cancelEdit();
     } catch {
       // leave edit mode open so the user can retry
@@ -181,6 +219,11 @@ export default function GardenPage() {
             <span className="rounded-full border border-border-soft bg-surface px-3 py-1">
               {stats.procedural_count} workflows
             </span>
+            {stats.revised_count ? (
+              <span className="rounded-full border border-border-soft bg-surface px-3 py-1">
+                {stats.revised_count} revised
+              </span>
+            ) : null}
             {stats.avg_confidence != null && (
               <span className="rounded-full border border-border-soft bg-surface px-3 py-1">
                 avg confidence {(stats.avg_confidence * 100).toFixed(0)}%
@@ -216,6 +259,64 @@ export default function GardenPage() {
                 {reflectionOpen ? "collapse" : "expand"}
               </span>
             </button>
+          </div>
+        </Reveal>
+      )}
+
+      {revisions.length > 0 && (
+        <Reveal delay={0.09}>
+          <div className="mt-10 rounded-2xl border border-border-soft bg-surface p-6">
+            <p className="font-mono text-[11px] uppercase tracking-[0.25em] text-ember-amber">
+              {revisions.length === 1 ? "Something changed" : `${revisions.length} things changed`}
+            </p>
+            <p className="mt-3 max-w-xl text-muted">
+              Ember is going with the newer version. Tell it if that&apos;s wrong — nothing
+              was deleted either way.
+            </p>
+            <div className="mt-5 space-y-2">
+              {revisions.map((r) => {
+                const isBusy = revisionBusyId === r.current.id;
+                return (
+                  <div
+                    key={r.current.id}
+                    className="rounded-xl border border-border-soft bg-void/40 px-4 py-3"
+                  >
+                    <p className="text-[14px] leading-snug text-faint line-through">
+                      {r.previous.fact}
+                    </p>
+                    <p className="mt-1 text-[14px] leading-snug text-foreground">
+                      {r.current.fact}
+                    </p>
+                    <div className="mt-3 flex flex-wrap items-center gap-4 font-mono text-[11px] uppercase tracking-widest">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => resolveOne(r.current.id, "keep_new")}
+                        className="text-faint transition-colors hover:text-ember-amber disabled:opacity-40"
+                      >
+                        that&apos;s right
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => resolveOne(r.current.id, "keep_old")}
+                        className="text-faint transition-colors hover:text-foreground disabled:opacity-40"
+                      >
+                        no, the old one
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => resolveOne(r.current.id, "both")}
+                        className="text-faint transition-colors hover:text-foreground disabled:opacity-40"
+                      >
+                        both are true
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </Reveal>
       )}
@@ -324,6 +425,14 @@ export default function GardenPage() {
                         </button>
                         <button
                           type="button"
+                          aria-label="Show how this memory changed"
+                          onClick={() => setHistoryId((cur) => (cur === m.id ? null : m.id))}
+                          className="font-mono text-[10px] uppercase tracking-widest text-faint transition-colors hover:text-foreground"
+                        >
+                          {historyId === m.id ? "hide" : "history"}
+                        </button>
+                        <button
+                          type="button"
                           aria-label={m.pinned ? "Unpin memory" : "Pin memory"}
                           disabled={isBusy}
                           onClick={() => togglePin(m)}
@@ -375,6 +484,8 @@ export default function GardenPage() {
                   ) : (
                     <p className="mt-6 text-[15px] leading-relaxed text-foreground">{m.fact}</p>
                   )}
+
+                  {historyId === m.id && <FactHistory factId={m.id} />}
 
                   <div className="mt-6 flex items-center gap-2 font-mono text-[11px] text-faint">
                     <span className="h-1 w-1 rounded-full bg-ember-amber/70" />

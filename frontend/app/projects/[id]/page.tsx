@@ -6,7 +6,8 @@ import { Sidebar } from "@/components/sidebar";
 import { ProjectSidebar } from "@/components/project-sidebar";
 import { ModelPicker } from "@/components/model-picker";
 import { motion, AnimatePresence } from "framer-motion";
-import { getChats, getProject, getChatHistory, streamChat, getModels, deleteChat, type ChatSummary, type ProjectSummary, type ModelInfo, type ModelKey } from "@/lib/api";
+import { getChats, getProject, getChatHistory, streamChat, getModels, deleteChat, type ChatSummary, type ProjectSummary, type ModelInfo, type ModelKey, type UsedMemory } from "@/lib/api";
+import { MemoryCitation } from "@/components/memory-citation";
 import { MessageContent } from "@/components/message-content";
 
 
@@ -16,7 +17,9 @@ export default function ProjectDetailView({ params }: { params: Promise<{ id: st
 
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [value, setValue] = useState("");
-  const [messages, setMessages] = useState<{ role: "user" | "assistant"; content: string }[]>([]);
+  const [messages, setMessages] = useState<
+    { role: "user" | "assistant"; content: string; used_memories?: UsedMemory[] | null }[]
+  >([]);
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [project, setProject] = useState<ProjectSummary | null>(null);
   const [streaming, setStreaming] = useState(false);
@@ -88,6 +91,13 @@ export default function ProjectDetailView({ params }: { params: Promise<{ id: st
             setMessages((prev) => {
               const next = [...prev];
               next[next.length - 1].content = assistantMsg;
+              return next;
+            });
+          } else if ("memory_used" in e) {
+            // Which memories this reply drew on — rendered as provenance chips.
+            setMessages((prev) => {
+              const next = [...prev];
+              next[next.length - 1] = { ...next[next.length - 1], used_memories: e.memory_used };
               return next;
             });
           } else if ("error" in e) {
@@ -273,7 +283,14 @@ export default function ProjectDetailView({ params }: { params: Promise<{ id: st
                     {messages.map((m, i) => (
                       <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                         <div className={`max-w-[85%] rounded-2xl px-5 py-3 ${m.role === 'user' ? 'bg-foreground text-void' : 'bg-surface/80 border border-border-soft text-foreground overflow-x-auto'}`}>
-                          {m.role === 'user' ? m.content : <MessageContent content={m.content} />}
+                          {m.role === 'user' ? m.content : (
+                            <>
+                              <MessageContent content={m.content} />
+                              {m.used_memories && m.used_memories.length > 0 && (
+                                <MemoryCitation memories={m.used_memories} />
+                              )}
+                            </>
+                          )}
                         </div>
                       </div>
                     ))}
