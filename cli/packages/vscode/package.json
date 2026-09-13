@@ -1,0 +1,124 @@
+{
+  "name": "ember",
+  "displayName": "Ember",
+  "description": "A coding agent that remembers. Chat with Ember in your editor, with the same memory as the CLI and the web app.",
+  "version": "0.1.0",
+  "publisher": "ember-ai",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0",
+    "node": ">=22"
+  },
+  "categories": [
+    "AI",
+    "Chat",
+    "Programming Languages"
+  ],
+  "keywords": [
+    "ai",
+    "agent",
+    "chat",
+    "memory",
+    "ember"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "ember",
+          "title": "Ember",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "ember": [
+        {
+          "id": "ember.chat",
+          "name": "Chat",
+          "type": "webview"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "ember.focus",
+        "title": "Ember: Open Chat"
+      },
+      {
+        "command": "ember.askAboutSelection",
+        "title": "Ember: Ask About Selection"
+      },
+      {
+        "command": "ember.signIn",
+        "title": "Ember: Sign In"
+      },
+      {
+        "command": "ember.signOut",
+        "title": "Ember: Sign Out"
+      },
+      {
+        "command": "ember.trustWorkspace",
+        "title": "Ember: Trust This Workspace's Settings"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "ember.askAboutSelection",
+          "when": "editorHasSelection",
+          "group": "navigation@9"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Ember",
+      "properties": {
+        "ember.apiUrl": {
+          "type": "string",
+          "default": "",
+          "description": "Ember backend URL. Leave empty to use the one in ~/.ember/config.json."
+        },
+        "ember.model": {
+          "type": "string",
+          "default": "",
+          "description": "Model to use. Leave empty for the backend's default."
+        }
+      }
+    },
+    "keybindings": [
+      {
+        "command": "ember.askAboutSelection",
+        "key": "ctrl+shift+e",
+        "mac": "cmd+shift+e",
+        "when": "editorHasSelection"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "package": "npm run build && vsce package --no-dependencies",
+    "test": "tsc -p tsconfig.json --noEmit && npm run build && node --test --experimental-strip-types test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^3.2.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.7.2",
+    "@ember-ai/core": "^0.1.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tushar-1226/Ember.git",
+    "directory": "cli/packages/vscode"
+  },
+  "homepage": "https://github.com/tushar-1226/Ember#readme",
+  "bugs": {
+    "url": "https://github.com/tushar-1226/Ember/issues"
+  },
+  "icon": "media/icon.png"
+}

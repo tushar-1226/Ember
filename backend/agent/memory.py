@@ -6,7 +6,7 @@ from typing import List, Dict, Any, Optional
 from datetime import datetime
 
 from sqlalchemy import func
-from database import SessionLocal, SemanticFact, ProceduralWorkflow, MemoryEmbedding, DocumentChunk, redis_client, active_facts_clause
+from database import SessionLocal, SemanticFact, ProceduralWorkflow, MemoryEmbedding, DocumentChunk, redis_client, active_facts_clause, active_as_of_clause
 
 # Embedding configuration
 EMBED_API_KEY = os.getenv("NEMOTRON_API_KEY", "")
@@ -79,20 +79,25 @@ def get_query_embedding(text: str) -> Optional[List[float]]:
     return None
 
 
-def _superseded_fact_ids(db, user_id: str):
-    """Subquery of this user's superseded fact ids.
+def _excluded_fact_ids(db, user_id: str, as_of: Optional[datetime] = None):
+    """Subquery of fact ids that must not be retrieved.
 
     Vector search runs over `memory_embeddings`, which has no notion of belief
-    status, so the exclusion has to be applied at query time. Embeddings for
-    superseded facts are deliberately left in place — if the user restores the
-    older version, it becomes retrievable again with no re-embedding.
+    status or time, so the exclusion has to be applied at query time. Embeddings
+    for superseded facts are deliberately left in place — if the user restores
+    the older version, it becomes retrievable again with no re-embedding, and
+    time-travel retrieval needs them intact.
+
+    With `as_of`, the exclusion becomes "not believed on that date" instead of
+    "not believed now" — which is what lets Ember answer as its past self.
+    Procedural workflows carry no revision columns and are never excluded.
     """
-    return (
-        db.query(SemanticFact.id)
-        .filter(SemanticFact.user_id == user_id, SemanticFact.status == "superseded")
-        .subquery()
-        .select()
-    )
+    q = db.query(SemanticFact.id).filter(SemanticFact.user_id == user_id)
+    if as_of is None:
+        q = q.filter(SemanticFact.status == "superseded")
+    else:
+        q = q.filter(~active_as_of_clause(as_of))
+    return q.subquery().select()
 
 
 class MemoryStore:
@@ -263,8 +268,14 @@ class MemoryStore:
     # MEMORY SEARCH (Vector Similarity via pgvector)
     # ------------------------------------------------------------------------
     @staticmethod
-    def search_memories(query: str, user_id: str, top_k: int = 5) -> List[Dict[str, Any]]:
-        """Search memories by semantic similarity using pgvector cosine distance, scoped to this user."""
+    def search_memories(
+        query: str, user_id: str, top_k: int = 5, as_of: Optional[datetime] = None
+    ) -> List[Dict[str, Any]]:
+        """Search memories by semantic similarity using pgvector cosine distance, scoped to this user.
+
+        Pass `as_of` to search the belief set as it stood on a past date rather
+        than the current one.
+        """
         query_emb = get_query_embedding(query)
         if query_emb is None:
             return []
@@ -280,7 +291,7 @@ class MemoryStore:
                     # Filter *before* the limit, otherwise a superseded fact
                     # would eat one of the top_k slots and silently shrink the
                     # result set instead of being replaced.
-                    ~MemoryEmbedding.memory_id.in_(_superseded_fact_ids(db, user_id)),
+                    ~MemoryEmbedding.memory_id.in_(_excluded_fact_ids(db, user_id, as_of)),
                 )
                 .order_by(distance_col)
                 .limit(top_k)
@@ -339,7 +350,7 @@ class MemoryStore:
                 db.query(MemoryEmbedding, distance_col)
                 .filter(
                     MemoryEmbedding.user_id == user_id,
-                    ~MemoryEmbedding.memory_id.in_(_superseded_fact_ids(db, user_id)),
+                    ~MemoryEmbedding.memory_id.in_(_excluded_fact_ids(db, user_id)),
                 )
                 .order_by(distance_col)
                 .limit(pool_size)

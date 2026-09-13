@@ -3,7 +3,7 @@ import { auth } from "@/auth";
 
 // Routes that require a signed-in session. Everything else (marketing pages,
 // /login, /signup) stays public.
-const PROTECTED_PREFIXES = ["/reflect", "/projects", "/code", "/settings", "/garden", "/memory", "/flower"];
+const PROTECTED_PREFIXES = ["/reflect", "/projects", "/code", "/settings", "/garden", "/memory", "/flower", "/cli"];
 
 export default auth((req) => {
   const { pathname } = req.nextUrl;
@@ -13,7 +13,9 @@ export default auth((req) => {
 
   if (isProtected && !req.auth) {
     const loginUrl = new URL("/login", req.nextUrl.origin);
-    loginUrl.searchParams.set("callbackUrl", pathname);
+    // Keep the query string: /cli carries the device code that the whole
+    // sign-in flow is about, and dropping it strands the user on a blank form.
+    loginUrl.searchParams.set("callbackUrl", pathname + req.nextUrl.search);
     return NextResponse.redirect(loginUrl);
   }
 

@@ -117,7 +117,51 @@ from agent.coding_tools import CODING_TOOLS
 tools.extend(CODING_TOOLS)
 print(" Ember Code tools enabled (read/write/edit/list/run)")
 
-tool_node = ToolNode(tools) if tools else None
+from agent import client_tools as _client_tools
+
+SERVER_CODING_TOOL_NAMES = {t.name for t in CODING_TOOLS}
+WEB_TOOL_NAMES = {"google_search", "scrape_url"}
+
+
+def resolve_tools(config: RunnableConfig | None) -> list:
+    """The tools available for one turn.
+
+    Two things have to agree on this list: what gets bound to the model, and
+    what the tools node can actually execute. Deriving both from here is the
+    only way to keep them from drifting — telling the model a tool exists and
+    then not being able to run it just invites a dead call.
+
+    Ember Code's filesystem and shell tools come in two flavours. The web UI
+    gets the server-side sandbox (agent/coding_tools.py). A connected terminal
+    or editor gets the client-executed versions, which run in the user's real
+    working directory via a bridge back over their connection.
+    """
+    cfg = (config or {}).get("configurable", {}) or {}
+
+    if cfg.get("tool_host") == "client":
+        bridge = _client_tools.get_bridge(cfg.get("tool_bridge_id"))
+        if bridge is None:
+            # The connection went away mid-turn. Carry on without file tools
+            # rather than handing the model the sandbox it isn't pointed at.
+            active = [t for t in tools if t.name not in SERVER_CODING_TOOL_NAMES]
+        else:
+            active = [t for t in tools if t.name not in SERVER_CODING_TOOL_NAMES]
+            active = active + _client_tools.build_client_tools(bridge)
+    else:
+        active = list(tools)
+
+    if not cfg.get("enable_web_search", True):
+        active = [t for t in active if t.name not in WEB_TOOL_NAMES]
+
+    return active
+
+
+async def execute_tools(state: "State", config: RunnableConfig):
+    """Tools node. Built per turn because the tool set depends on the caller."""
+    active = resolve_tools(config)
+    if not active:
+        return {"messages": []}
+    return await ToolNode(active).ainvoke(state, config)
 
 class State(TypedDict):
     messages: Annotated[list, add_messages]
@@ -164,7 +208,10 @@ def call_model(state: State, config: RunnableConfig):
             latest_query = user_messages[-1].content
             if isinstance(latest_query, str) and len(latest_query) > 5:
                 from agent.memory import MemoryStore
-                memories = MemoryStore.search_memories(latest_query, user_id=user_id, top_k=5)
+                as_of = config.get("configurable", {}).get("as_of")
+                memories = MemoryStore.search_memories(
+                    latest_query, user_id=user_id, top_k=5, as_of=as_of
+                )
                 if memories:
                     memory_lines = []
                     for i, mem in enumerate(memories, 1):
@@ -178,14 +225,25 @@ def call_model(state: State, config: RunnableConfig):
                         + "Use these memories to personalize your response when relevant. "
                         + "Do not mention the memory system to the user unless asked.\n"
                     )
+                    if as_of:
+                        # Time travel: the retrieval above already excluded
+                        # anything learned later, but the model still needs to
+                        # know not to speak as if it knows the present.
+                        memory_context += (
+                            f"IMPORTANT: You are answering as you stood on {as_of.strftime('%B %d, %Y')}. "
+                            "These are the only things you knew about the user at that point. "
+                            "Do not claim knowledge of anything after that date. If asked about "
+                            "something you only learned later, say you don't know it yet.\n"
+                        )
     except Exception as e:
         print(f"  Memory retrieval failed (non-fatal): {e}")
     
-    # Exclude web tools up front so both the tool description below and the
+    # Resolve the turn's tools up front so the tool descriptions below and the
     # actual binding agree on what's available — telling the model a disabled
     # tool exists just invites it to call it anyway and get a dead result.
-    enable_web_search = config.get("configurable", {}).get("enable_web_search", True)
-    active_tools = tools if enable_web_search else [t for t in tools if t.name not in ["google_search", "scrape_url"]]
+    active_tools = resolve_tools(config)
+    active_names = {t.name for t in active_tools}
+    enable_web_search = "google_search" in active_names
     web_tools_line = (
         "You have access to tools: web search (google_search), URL scraping (scrape_url), and image generation (generate_image). "
         "If the user asks for current events or facts you're unsure about, use google_search. "
@@ -195,16 +253,36 @@ def call_model(state: State, config: RunnableConfig):
         "answer from what you already know instead of claiming to search or browse. "
     )
 
+    # Ember Code reads differently depending on where its tools run. In the web
+    # UI they act on a throwaway server-side sandbox; in a terminal or editor
+    # they act on the user's actual checkout, where a careless overwrite is real
+    # work lost. The model needs to know which of those it is in.
+    if config.get("configurable", {}).get("tool_host") == "client":
+        coding_tools_line = (
+            "For coding tasks you are working directly in the user's real project directory on their "
+            "own machine, with these tools: list_dir, read_file, grep, glob, write_file, edit_file, and run_command. "
+            "This is live work, not a scratch sandbox: never overwrite or delete something you have not read. "
+            "Use grep and glob to locate code, and read_file before every edit. "
+            "Prefer edit_file, matching the existing text exactly; reserve write_file for new files or a "
+            "deliberate full rewrite. Use run_command for tests, builds, linters, and git. "
+            "The user approves file changes and commands before they run, so make each one purposeful and "
+            "explain anything surprising. All paths are relative to the project root. "
+        )
+    else:
+        coding_tools_line = (
+            "For coding tasks you have a sandboxed project workspace and these tools: list_dir, read_file, write_file, edit_file, and run_command. "
+            "Always list_dir and read_file to understand the current state before writing or editing. "
+            "Use edit_file for small changes (match the existing text exactly) and write_file to create files or fully replace them. "
+            "Use run_command to run or test code. All paths are relative to the workspace root; you cannot access files outside it. "
+        )
+
     # We prepend a system message instructing the agent on its persona
     system_msg = SystemMessage(
         content="You are Ember AI, an advanced agentic AI system with a multi-layer memory architecture. "
                 "You assist the user with tasks and can draw on episodic, semantic, and procedural memories. "
                 + web_tools_line +
                 "If the user asks to generate, create, or draw an image/picture, use generate_image and output the resulting markdown exactly as returned by the tool. "
-                "For coding tasks you have a sandboxed project workspace and these tools: list_dir, read_file, write_file, edit_file, and run_command. "
-                "Always list_dir and read_file to understand the current state before writing or editing. "
-                "Use edit_file for small changes (match the existing text exactly) and write_file to create files or fully replace them. "
-                "Use run_command to run or test code. All paths are relative to the workspace root; you cannot access files outside it. "
+                + coding_tools_line +
                 "If the user has uploaded files, their content will be provided in the conversation context. "
                 "When writing code, use markdown code blocks with the language specified. "
                 "Be helpful, concise, and accurate. "
@@ -277,8 +355,8 @@ workflow.add_node("agent", call_model)
 # Define edges
 workflow.add_edge(START, "agent")
 
-if tool_node:
-    workflow.add_node("tools", tool_node)
+if tools:
+    workflow.add_node("tools", execute_tools)
     workflow.add_conditional_edges(
         "agent",
         should_continue,

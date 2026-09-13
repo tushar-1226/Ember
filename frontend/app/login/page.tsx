@@ -5,6 +5,24 @@ import Link from "next/link";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
+/**
+ * Where to land after signing in. Middleware sets callbackUrl when it bounces
+ * someone off a protected route, and /cli in particular carries a device code
+ * in its query string that has to survive the round trip.
+ *
+ * Read at submit time from window.location rather than useSearchParams, which
+ * would need a Suspense boundary around this whole form. Only same-origin paths
+ * are honored — a callbackUrl is attacker-supplied, and an absolute URL here
+ * would turn the login page into an open redirect.
+ */
+function safeCallbackUrl(): string {
+  if (typeof window === "undefined") return "/reflect";
+  const raw = new URLSearchParams(window.location.search).get("callbackUrl");
+  if (!raw) return "/reflect";
+  if (!raw.startsWith("/") || raw.startsWith("//")) return "/reflect";
+  return raw;
+}
+
 export default function LoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState("");
@@ -28,7 +46,7 @@ export default function LoginPage() {
         setError("Invalid credentials. Please try again.");
         setIsLoading(false);
       } else {
-        router.push("/reflect");
+        router.push(safeCallbackUrl());
       }
     } catch (err) {
       console.error(err);

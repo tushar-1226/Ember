@@ -1,0 +1,51 @@
+{
+  "name": "@ember-ai/core",
+  "version": "0.1.0",
+  "description": "Shared core for Ember's terminal CLI and editor extension: transport, local tool execution, and the permission gate.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.json && node --test --experimental-strip-types test/*.test.ts",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tushar-1226/Ember.git",
+    "directory": "cli/packages/core"
+  },
+  "homepage": "https://github.com/tushar-1226/Ember#readme",
+  "bugs": {
+    "url": "https://github.com/tushar-1226/Ember/issues"
+  },
+  "keywords": [
+    "ai",
+    "agent",
+    "coding-agent",
+    "ember",
+    "websocket",
+    "tools"
+  ]
+}

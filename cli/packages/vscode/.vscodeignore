@@ -1,0 +1,12 @@
+# The extension ships as one bundled file; nothing else needs to travel.
+src/**
+test/**
+node_modules/**
+tsconfig.json
+esbuild.mjs
+**/*.map
+**/*.ts
+.vscode/**
+
+# The icon generator is for the repo, not the install.
+media/make-icon.mjs

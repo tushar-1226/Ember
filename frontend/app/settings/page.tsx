@@ -11,6 +11,9 @@ import {
   clearAllMemory,
   exportUserData,
   importUserData,
+  getApiKeys,
+  revokeApiKey,
+  type ApiKeyRecord,
   type ModelInfo,
   type TokenStat,
   type UserProfile,
@@ -496,6 +499,89 @@ function GeneralSection() {
   );
 }
 
+/**
+ * Machines signed in through `ember login` — a terminal or an editor holding a
+ * long-lived API key. The keys themselves can never be shown again, so each one
+ * is identified by the label it asked under and the first few characters.
+ *
+ * This is the only place a key can be taken back, which makes it the answer to
+ * "I lost that laptop".
+ */
+function TrustedDevices() {
+  const [devices, setDevices] = useState<ApiKeyRecord[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [revoking, setRevoking] = useState<string | null>(null);
+
+  useEffect(() => {
+    getApiKeys().then(setDevices).catch(() => setError("Couldn't load your devices."));
+  }, []);
+
+  const revoke = async (device: ApiKeyRecord) => {
+    const name = device.label ?? device.prefix;
+    if (!window.confirm(`Sign out ${name}? It will stop working immediately.`)) return;
+    setRevoking(device.id);
+    try {
+      await revokeApiKey(device.id);
+      setDevices((current) => (current ?? []).filter((d) => d.id !== device.id));
+    } catch {
+      window.alert("Couldn't sign that device out. Please try again.");
+    } finally {
+      setRevoking(null);
+    }
+  };
+
+  return (
+    <>
+      <SectionTitle>Trusted devices</SectionTitle>
+      <p className="-mt-2 mb-4 text-[13px] text-muted">
+        Terminals and editors signed in to your account. Each has the same access you do.
+      </p>
+
+      {error && (
+        <div className="rounded-xl border border-border-soft bg-surface p-8 text-center text-[13px] text-faint">
+          {error}
+        </div>
+      )}
+
+      {!error && devices === null && (
+        <div className="rounded-xl border border-border-soft bg-surface p-8 text-center text-[13px] text-faint">
+          Loading…
+        </div>
+      )}
+
+      {!error && devices?.length === 0 && (
+        <div className="rounded-xl border border-border-soft bg-surface p-8 text-center text-[13px] text-faint">
+          No trusted devices. Run <span className="font-mono text-muted">ember login</span> in a terminal to connect one.
+        </div>
+      )}
+
+      {!error &&
+        devices?.map((device) => (
+          <Row
+            key={device.id}
+            label={device.label ?? "Unnamed device"}
+            hint={
+              <>
+                <span className="font-mono">{device.prefix}…</span>
+                {device.last_used_at ? ` · last used ${fmtDeviceDate(device.last_used_at)}` : " · never used"}
+              </>
+            }
+          >
+            <DangerButton onClick={() => revoke(device)} disabled={revoking === device.id}>
+              {revoking === device.id ? "Signing out…" : "Sign out"}
+            </DangerButton>
+          </Row>
+        ))}
+    </>
+  );
+}
+
+/** Timestamps come back as naive UTC; say so explicitly or the browser reads them as local. */
+function fmtDeviceDate(iso: string): string {
+  const when = new Date(iso.endsWith("Z") ? iso : `${iso}Z`);
+  return Number.isNaN(when.getTime()) ? "unknown" : when.toLocaleDateString();
+}
+
 function AccountSection() {
   const { data: session } = useSession();
   const [deleting, setDeleting] = useState(false);
@@ -533,11 +619,7 @@ function AccountSection() {
       </Row>
 
       <div className="h-10" />
-      <SectionTitle>Trusted devices</SectionTitle>
-      <p className="-mt-2 mb-4 text-[13px] text-muted">Devices that can control your local machine through remote sessions.</p>
-      <div className="rounded-xl border border-border-soft bg-surface p-8 text-center text-[13px] text-faint">
-        No trusted devices.
-      </div>
+      <TrustedDevices />
     </div>
   );
 }

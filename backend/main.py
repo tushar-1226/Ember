@@ -2,7 +2,7 @@ import os
 import json
 import asyncio
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Request, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, Request, UploadFile, File, Form, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from sse_starlette.sse import EventSourceResponse
 from pydantic import BaseModel
@@ -27,7 +27,7 @@ from agent.consolidation import consolidate_sensory_to_episodic, decay_low_confi
 from agent import resurfacing
 from fastapi.responses import PlainTextResponse
 from fastapi import Depends
-from agent.auth import get_current_user, hash_password, verify_password
+from agent.auth import get_current_user, verify_token, hash_password, verify_password
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -118,6 +118,7 @@ async def delete_account(user_id: str = Depends(get_current_user)):
     from database import (
         SemanticFact, ProceduralWorkflow, MemoryEmbedding, DocumentChunk,
         Resurfacing, UserConnection, AmbientEvent, FlowerSettings, OpenLoop,
+        ApiKey, CliAuthRequest,
     )
     with SessionLocal() as db:
         session_ids = [r[0] for r in db.query(ChatSession.id).filter(ChatSession.user_id == user_id).all()]
@@ -136,9 +137,92 @@ async def delete_account(user_id: str = Depends(get_current_user)):
         db.query(UserConnection).filter(UserConnection.user_id == user_id).delete(synchronize_session=False)
         db.query(AmbientEvent).filter(AmbientEvent.user_id == user_id).delete(synchronize_session=False)
         db.query(FlowerSettings).filter(FlowerSettings.user_id == user_id).delete(synchronize_session=False)
+        db.query(ApiKey).filter(ApiKey.user_id == user_id).delete(synchronize_session=False)
+        db.query(CliAuthRequest).filter(CliAuthRequest.user_id == user_id).delete(synchronize_session=False)
         db.query(User).filter(User.id == user_id).delete(synchronize_session=False)
         db.commit()
     return {"status": "success"}
+
+
+# ---- Headless sign-in: `ember login` from a terminal or editor ----
+#
+# A terminal can't receive an OAuth redirect and shouldn't be asking for a
+# password at a prompt. So the CLI starts a request, the user confirms a short
+# code in a browser they're already signed into, and the CLI polls for the key.
+
+class CliStartRequest(BaseModel):
+    # Free text the CLI supplies so the approval screen can say *what* is asking
+    # ("ember-cli on tushar-laptop"). Advisory only; it's never trusted.
+    label: Optional[str] = None
+
+class CliResolveRequest(BaseModel):
+    user_code: str
+    approve: bool = True
+
+class CliPollRequest(BaseModel):
+    device_code: str
+
+
+@app.post("/auth/cli/start")
+async def cli_auth_start(req: CliStartRequest):
+    """Begin a device login. Unauthenticated by necessity — the whole point is
+    that the caller has no credential yet."""
+    from agent.credentials import start_request
+    result = start_request(label=req.label)
+    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
+    result["verification_url"] = f"{frontend_url}/cli"
+    # Pre-filled so the common path is one click, while the bare URL above still
+    # works for anyone who'd rather type the code themselves.
+    result["verification_url_complete"] = f"{frontend_url}/cli?code={result['user_code']}"
+    return result
+
+
+@app.get("/auth/cli/request")
+async def cli_auth_describe(code: str, user_id: str = Depends(get_current_user)):
+    """What the browser shows before the user confirms. Requires a signed-in
+    user so a random visitor can't enumerate pending codes."""
+    from agent.credentials import describe_request
+    described = describe_request(code)
+    if described is None:
+        raise HTTPException(status_code=404, detail="That code has expired or doesn't exist.")
+    return described
+
+
+@app.post("/auth/cli/resolve")
+async def cli_auth_resolve(req: CliResolveRequest, user_id: str = Depends(get_current_user)):
+    """Approve or deny a pending login, as the signed-in user. The key is issued
+    to whoever confirms here — which is why this is the only authenticated step."""
+    from agent.credentials import resolve_request
+    status = resolve_request(req.user_code, user_id, req.approve)
+    if status == "unknown":
+        raise HTTPException(status_code=404, detail="That code has expired or doesn't exist.")
+    return {"status": status}
+
+
+@app.post("/auth/cli/poll")
+async def cli_auth_poll(req: CliPollRequest):
+    """The CLI's side of the flow. Returns the key exactly once, on the first
+    poll after approval; the device code is the only thing proving it's the
+    same client that started the request."""
+    from agent.credentials import poll_request
+    return poll_request(req.device_code)
+
+
+@app.get("/auth/keys")
+async def list_api_keys(user_id: str = Depends(get_current_user)):
+    """Every machine currently signed in. The keys themselves can't be shown
+    again — only enough of each to tell them apart."""
+    from agent.credentials import list_keys
+    return list_keys(user_id)
+
+
+@app.delete("/auth/keys/{key_id}")
+async def revoke_api_key(key_id: str, user_id: str = Depends(get_current_user)):
+    """Sign one machine out. Takes effect on its next request."""
+    from agent.credentials import revoke_key
+    if not revoke_key(user_id, key_id):
+        raise HTTPException(status_code=404, detail="Not found.")
+    return {"status": "revoked"}
 
 
 class ChatRequest(BaseModel):
@@ -148,6 +232,8 @@ class ChatRequest(BaseModel):
     temporary: bool = False  # temporary chats aren't persisted or mined for memory
     project_id: Optional[str] = None
     enable_web_search: bool = True
+    # Answer as Ember stood on this date (YYYY-MM-DD or ISO) instead of today.
+    as_of: Optional[str] = None
 
 @app.get("/models")
 async def list_models():
@@ -647,187 +733,107 @@ async def get_dashboard_analytics(user_id: str = Depends(get_current_user)):
             "total_messages": total_messages
         }
 
+def _to_sse(event: dict) -> dict:
+    """Canonical turn event -> the legacy SSE shape the web UI already parses."""
+    kind = event["type"]
+    if kind == "text":
+        return {"text": event["text"]}
+    if kind == "tool_start":
+        return {"tool_start": event["name"], "tool_input": event.get("input")}
+    if kind == "tool_end":
+        return {"tool_end": event["name"]}
+    if kind == "memory_used":
+        return {"memory_used": event["memories"]}
+    if kind == "error":
+        return {"error": event["message"]}
+    if kind == "done":
+        out = {"done": True}
+        if "tokens_in" in event:
+            out["tokens_in"] = event["tokens_in"]
+            out["tokens_out"] = event["tokens_out"]
+        return out
+    return event
+
+
 @app.post("/chat/stream")
 async def chat_stream(request: Request, body: ChatRequest, user_id: str = Depends(get_current_user)):
-    config = {"configurable": {"thread_id": body.thread_id, "model_key": body.model_key, "enable_web_search": body.enable_web_search, "user_id": user_id}}
-
-    # Point Ember Code's file/shell tools at this session's sandboxed workspace.
-    from agent.coding_tools import set_workspace
-    set_workspace(body.thread_id)
-
-    # Temporary chats leave no trace: no sensory buffer, no memory extraction,
-    # no persisted session/messages.
-    if not body.temporary:
-        # Push to sensory buffer (Redis)
-        MemoryStore.add_to_sensory_buffer(body.thread_id, {"role": "user", "message": body.message})
-
-        # Spawn background task for memory extraction (with error logging)
-        async def _safe_extract():
-            try:
-                await extract_memories_background(body.message, user_id, thread_id=body.thread_id)
-            except Exception as e:
-                print(f"⚠️  Background memory extraction failed: {e}")
-        asyncio.create_task(_safe_extract())
-
-        with SessionLocal() as db:
-            session = db.query(ChatSession).filter(ChatSession.id == body.thread_id).first()
-            if not session:
-                title = body.message[:30] + ("..." if len(body.message) > 30 else "")
-                session = ChatSession(id=body.thread_id, user_id=user_id, title=title, project_id=body.project_id)
-                db.add(session)
-            else:
-                session.updated_at = datetime.utcnow()
-
-            user_msg = ChatMessage(id=str(uuid.uuid4()), session_id=body.thread_id, role="user", content=body.message)
-            db.add(user_msg)
-            db.commit()
+    """The web UI's turn: server-side tools, sandboxed to this session's workspace."""
+    from agent.turn import run_turn
 
     async def event_generator():
-        tokens_out_approx = 0
-        tokens_in_approx = len(body.message.split()) * 1.3
-        assistant_content = ""
-        used_memories = []
-
-        # Image model: it can't hold a conversation, so route the prompt straight
-        # to image generation and stream back the resulting markdown image.
-        from agent.models import get_model
-        from agent.graph import generate_image
-        if get_model(body.model_key).get("kind") == "image":
-            prompt = body.message.strip() or "a single ember glowing in the dark"
-            yield {"data": json.dumps({"tool_start": "generate_image"})}
-            img_md = await asyncio.to_thread(generate_image, prompt)
-            yield {"data": json.dumps({"tool_end": "generate_image"})}
-            assistant_content = img_md
-            yield {"data": json.dumps({"text": img_md})}
-            yield {"data": json.dumps({"done": True, "tokens_in": int(tokens_in_approx), "tokens_out": 0})}
-            if not body.temporary:
-                with SessionLocal() as db:
-                    db.add(ChatMessage(id=str(uuid.uuid4()), session_id=body.thread_id, role="assistant", content=assistant_content))
-                    db.commit()
-            return
-
-        # RAG-based file context: retrieve relevant chunks instead of brute-force injection
-        file_context = ""
-        with SessionLocal() as db:
-            has_files = db.query(UploadedFile).filter(UploadedFile.session_id == body.thread_id).first()
-            if has_files:
-                relevant_chunks = MemoryStore.search_document_chunks(body.message, body.thread_id, top_k=5)
-                if relevant_chunks:
-                    file_context = "\n\n--- RELEVANT DOCUMENT CONTEXT ---\n"
-                    for chunk in relevant_chunks:
-                        file_context += f"\n{chunk['text']}\n"
-                    file_context += "--- END DOCUMENT CONTEXT ---\n\n"
-        
-        message_with_context = body.message
-        if file_context:
-            user_msg = body.message if body.message.strip() else "Please summarize this document."
-            message_with_context = file_context + "User question: " + user_msg
-        elif not message_with_context.strip():
-            # Fallback if somehow there's no context and no message
-            message_with_context = "Hello!"
-        try:
-            async for event in request.app.state.graph.astream_events(
-                {"messages": [("user", message_with_context)]}, 
-                config, 
-                version="v2"
-            ):
-                if await request.is_disconnected():
-                    break
-                
-                if event["event"] == "on_tool_start":
-                    # Include the tool input so the UI can show the target
-                    # (e.g. which file was read/edited, which command ran).
-                    yield {"data": json.dumps({"tool_start": event["name"], "tool_input": event["data"].get("input")})}
-
-                elif event["event"] == "on_tool_end":
-                    yield {"data": json.dumps({"tool_end": event["name"]})}
-                    
-                elif event["event"] == "on_chat_model_stream":
-                    chunk = event["data"]["chunk"]
-                    # Handle both string and list content
-                    content_str = chunk.content if isinstance(chunk.content, str) else str(chunk.content)
-                    if content_str and content_str != "[]":
-                        assistant_content += content_str
-                        tokens_out_approx += len(content_str.split()) * 1.3
-                        yield {"data": json.dumps({"text": content_str})}
-                
-                elif event["event"] == "on_chat_model_end":
-                    output = event["data"]["output"]
-                    # Try to get accurate token counts from usage_metadata
-                    if hasattr(output, 'usage_metadata') and output.usage_metadata:
-                        um = output.usage_metadata
-                        tokens_in_approx = um.get('input_tokens', tokens_in_approx)
-                        tokens_out_approx = um.get('output_tokens', tokens_out_approx)
-                    # Which memories (if any) the agent drew on for this reply —
-                    # attached by call_model, carried through response_metadata.
-                    meta = getattr(output, "response_metadata", None) or {}
-                    if meta.get("used_memories"):
-                        used_memories = meta["used_memories"]
-                    # If we didn't stream anything, send the final output
-                    if not assistant_content and output.content:
-                        content_str = output.content if isinstance(output.content, str) else str(output.content)
-                        if content_str and content_str != "[]":
-                            assistant_content = content_str
-                            yield {"data": json.dumps({"text": content_str})}
-
-            # Trimmed, JSON-safe provenance snapshot — a fixed record of what
-            # was true when this reply was generated, not a live pointer (so
-            # it stays accurate even if the underlying memory later changes
-            # or is forgotten).
-            #
-            # NOTE: `id` here must be the *source memory* id (semantic_facts /
-            # procedural_workflows), not `m["id"]` — that one is the
-            # memory_embeddings row id, which nothing else in the app can
-            # resolve, so chips built from it can't link back to anything.
-            provenance = [
-                {
-                    "id": m["memory_id"],
-                    "memory_type": m["memory_type"],
-                    "content": m["content"],
-                    "timestamp": m.get("timestamp"),
-                    "session_id": m.get("session_id"),
-                }
-                for m in used_memories
-            ] if used_memories else None
-
-            if provenance:
-                yield {"data": json.dumps({"memory_used": provenance})}
-
-            yield {"data": json.dumps({"done": True, "tokens_in": int(tokens_in_approx), "tokens_out": int(tokens_out_approx)})}
-
-            if not body.temporary:
-                with SessionLocal() as db:
-                    ast_msg = ChatMessage(
-                        id=str(uuid.uuid4()), session_id=body.thread_id, role="assistant", content=assistant_content,
-                        used_memory_ids=provenance,
-                    )
-                    db.add(ast_msg)
-
-                    usage = TokenUsage(
-                        id=str(uuid.uuid4()),
-                        user_id=user_id,
-                        model_key=body.model_key,
-                        tokens_in=tokens_in_approx,
-                        tokens_out=tokens_out_approx
-                    )
-                    db.add(usage)
-                    db.commit()
-            
-        except Exception as e:
-            import traceback
-            # Log the full traceback server-side only — never stream internals
-            # (file paths, library versions, stack frames) to the client.
-            print(f"⚠️  Chat stream error: {traceback.format_exc()}")
-            error_msg = "The AI model is currently degraded or unreachable. Please select a different model or try again."
-            if not body.temporary:
-                with SessionLocal() as db:
-                    ast_msg = ChatMessage(id=str(uuid.uuid4()), session_id=body.thread_id, role="assistant", content=error_msg)
-                    db.add(ast_msg)
-                    db.commit()
-            yield {"data": json.dumps({"error": error_msg})}
-            yield {"data": json.dumps({"done": True})}
+        async for event in run_turn(
+            request.app.state.graph,
+            user_id=user_id,
+            message=body.message,
+            thread_id=body.thread_id,
+            model_key=body.model_key,
+            temporary=body.temporary,
+            project_id=body.project_id,
+            enable_web_search=body.enable_web_search,
+            as_of=_parse_as_of(body.as_of) if body.as_of else None,
+            tool_host="server",
+            is_disconnected=request.is_disconnected,
+        ):
+            yield {"data": json.dumps(_to_sse(event))}
 
     return EventSourceResponse(event_generator())
+
+# ---- Ember Code over WebSocket: tools execute on the client ----
+
+AUTH_FRAME_TIMEOUT = 15.0
+
+
+@app.get("/agent/tools")
+async def agent_tool_manifest():
+    """The client-executed tool contract. A CLI or extension can check against
+    this that it implements every tool the server will ask it to run."""
+    from agent import client_tools
+    return {
+        "protocol": client_tools.PROTOCOL_VERSION,
+        "tools": client_tools.tool_manifest(),
+    }
+
+
+@app.websocket("/agent/ws")
+async def agent_ws(websocket: WebSocket):
+    """A terminal or editor session. Same graph, same memory, same persistence
+    as /chat/stream — but the filesystem and shell tools run on the client, in
+    the user's real project, instead of in a server-side sandbox."""
+    from agent import client_tools
+    from agent.ws_session import AgentSession
+
+    await websocket.accept()
+
+    # Authenticate with a frame rather than a header: browsers can't set headers
+    # on a WebSocket handshake, and a token in the query string ends up in logs.
+    try:
+        frame = await asyncio.wait_for(websocket.receive_json(), timeout=AUTH_FRAME_TIMEOUT)
+    except (asyncio.TimeoutError, WebSocketDisconnect, ValueError):
+        await websocket.close(code=4401, reason="Expected an auth frame.")
+        return
+
+    if frame.get("type") != "auth" or not frame.get("token"):
+        await websocket.close(code=4401, reason="Expected an auth frame.")
+        return
+
+    client_protocol = frame.get("protocol")
+    if client_protocol is not None and client_protocol != client_tools.PROTOCOL_VERSION:
+        # Fail loudly at the handshake instead of later, in the middle of a turn,
+        # where a contract mismatch looks like a model problem.
+        await websocket.close(
+            code=4426,
+            reason=f"Protocol {client_protocol} unsupported; server speaks {client_tools.PROTOCOL_VERSION}.",
+        )
+        return
+
+    try:
+        user_id = verify_token(frame["token"])
+    except HTTPException:
+        await websocket.close(code=4401, reason="Authentication failed.")
+        return
+
+    await AgentSession(websocket, user_id, websocket.app.state.graph).serve()
+
 
 # ---- Memory Search & Stats ----
 @app.get("/memory/search")
@@ -995,6 +1001,80 @@ async def pin_semantic_fact(fact_id: str, payload: PinRequest, user_id: str = De
         fact.pinned = payload.pinned
         db.commit()
     return {"status": "success", "pinned": payload.pinned}
+
+# ---- Time travel: what Ember believed on a past date ----
+
+def _parse_as_of(value: str) -> datetime:
+    """Accept a plain date (YYYY-MM-DD) or a full ISO timestamp."""
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="date must be YYYY-MM-DD or an ISO timestamp.")
+    if parsed.tzinfo is not None:
+        parsed = parsed.replace(tzinfo=None)
+    # A bare date means "as things stood at the end of that day".
+    if len(value.strip()) == 10:
+        parsed = parsed.replace(hour=23, minute=59, second=59)
+    return parsed
+
+
+@app.get("/memory/as-of")
+async def memory_as_of(date: str, user_id: str = Depends(get_current_user)):
+    """What Ember believed about this user on a given date.
+
+    Only possible because revisions supersede instead of overwriting — each fact
+    records when it was learned and when it stopped being true, so the belief set
+    can be replayed. `changed_since` counts beliefs that have been revised
+    between then and now: the interesting number.
+    """
+    from database import SemanticFact, active_as_of_clause, active_facts_clause
+
+    as_of = _parse_as_of(date)
+    now = datetime.utcnow()
+    # A bare date resolves to the end of that day, so "today" lands in the
+    # future by a few hours — clamp rather than refuse. Only a genuinely future
+    # day is an error.
+    if as_of.date() > now.date():
+        raise HTTPException(status_code=400, detail="date must be today or in the past.")
+    as_of = min(as_of, now)
+
+    with SessionLocal() as db:
+        believed = (
+            db.query(SemanticFact)
+            .filter(SemanticFact.user_id == user_id, active_as_of_clause(as_of))
+            .order_by(SemanticFact.created_at.asc())
+            .all()
+        )
+        current_ids = {
+            f.id
+            for f in db.query(SemanticFact.id)
+            .filter(SemanticFact.user_id == user_id, active_facts_clause())
+            .all()
+        }
+        current_count = len(current_ids)
+
+    facts = [
+        {
+            "id": f.id,
+            "fact": f.fact,
+            "category": f.category,
+            "entity": f.entity,
+            "confidence": f.confidence,
+            "learned_at": f.created_at.isoformat() if f.created_at else None,
+            # True where this specific belief no longer holds today.
+            "since_revised": f.id not in current_ids,
+        }
+        for f in believed
+    ]
+    return {
+        "as_of": as_of.isoformat(),
+        "count": len(facts),
+        "current_count": current_count,
+        "changed_since": sum(1 for f in facts if f["since_revised"]),
+        "learned_since": max(0, current_count - (len(facts) - sum(1 for f in facts if f["since_revised"]))),
+        "facts": facts,
+    }
+
 
 # ---- Open loops: commitments waiting to be closed ----
 

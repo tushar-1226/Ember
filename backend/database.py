@@ -234,7 +234,71 @@ class FlowerSettings(Base):
     evening_window = Column(Boolean, default=True)
     delivery_method = Column(String, default="desktop")
 
-from sqlalchemy import or_ as _or
+
+class ApiKey(Base):
+    """A long-lived credential for a headless client (the CLI, the editor
+    extension). The browser has cookies and a short-lived Auth.js JWT; a
+    terminal has neither, so it gets one of these instead.
+
+    Only the SHA-256 of the key is stored — a leaked database can't be replayed
+    against the API. SHA-256 rather than bcrypt because the key is 256 bits of
+    machine-generated entropy with nothing to brute-force, and this is checked
+    on every single request, where bcrypt's cost is the whole point of bcrypt.
+    """
+    __tablename__ = "api_keys"
+    id = Column(String, primary_key=True, index=True)
+    user_id = Column(String, index=True, nullable=False)
+    key_hash = Column(String, unique=True, index=True, nullable=False)
+    # First few characters of the key, kept so a user can tell their keys apart
+    # in a list without the server ever being able to show the key again.
+    prefix = Column(String, nullable=False)
+    label = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    last_used_at = Column(DateTime, nullable=True)
+    revoked_at = Column(DateTime, nullable=True)
+
+
+class CliAuthRequest(Base):
+    """One in-flight `ember login`.
+
+    The CLI can't receive a browser redirect, so it starts a request here, tells
+    the user to approve it in a browser they're already signed into, and polls.
+    The device code is the CLI's secret and is stored hashed; the user code is
+    the short string the human actually sees and confirms.
+    """
+    __tablename__ = "cli_auth_requests"
+    id = Column(String, primary_key=True, index=True)
+    device_code_hash = Column(String, unique=True, index=True, nullable=False)
+    user_code = Column(String, unique=True, index=True, nullable=False)
+    # pending -> approved -> claimed, or denied, or simply expired.
+    status = Column(String, default="pending", nullable=False)
+    user_id = Column(String, index=True, nullable=True)
+    label = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=False)
+    last_polled_at = Column(DateTime, nullable=True)
+
+
+from sqlalchemy import or_ as _or, and_ as _and
+
+
+def active_as_of_clause(as_of):
+    """The "was believed on this date" predicate for SemanticFact queries.
+
+    Because revisions supersede rather than overwrite, the belief set at any
+    past moment can be reconstructed: a fact counts if it had been learned by
+    then and had not yet been replaced.
+
+    Two honest limits. Facts the user hard-deleted are gone and cannot be
+    recovered, so a reconstruction is "what Ember still has a record of
+    believing", not a perfect snapshot. And a rolled-back revision (keep_old)
+    clears the original's superseded_at, so both versions can appear active for
+    the window between the change and the rollback.
+    """
+    return _and(
+        _or(SemanticFact.created_at.is_(None), SemanticFact.created_at <= as_of),
+        _or(SemanticFact.superseded_at.is_(None), SemanticFact.superseded_at > as_of),
+    )
 
 
 def active_facts_clause():

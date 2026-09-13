@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Reveal } from "@/components/reveal";
 import { FactHistory } from "@/components/fact-history";
+import { TimeTravel } from "@/components/time-travel";
 import {
   getSemanticMemories,
   getMemoryStats,
@@ -373,6 +374,10 @@ export default function GardenPage() {
           </div>
         </Reveal>
       )}
+
+      <Reveal delay={0.12}>
+        <TimeTravel />
+      </Reveal>
 
       {error && (
         <div className="mt-16 rounded-2xl border border-ember-red/30 bg-surface p-6 text-sm text-muted">

@@ -351,6 +351,33 @@ export const reactToResurfacing = (id: string, reaction: ResurfacingReaction) =>
 // Weekly Reflection  (task: the digest that shows patterns across a week)
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
+// Time travel  (task: what did you know about me back then?)
+// ---------------------------------------------------------------------------
+export type PastBelief = {
+  id: string;
+  fact: string;
+  category: string | null;
+  entity: string | null;
+  confidence: number | null;
+  learned_at: string | null;
+  /** This belief no longer holds today. */
+  since_revised: boolean;
+};
+
+export type MemorySnapshot = {
+  as_of: string;
+  count: number;
+  current_count: number;
+  changed_since: number;
+  learned_since: number;
+  facts: PastBelief[];
+};
+
+/** `date` is YYYY-MM-DD (or a full ISO timestamp). */
+export const getMemoryAsOf = (date: string) =>
+  getJSON<MemorySnapshot>(`/memory/as-of?date=${encodeURIComponent(date)}`);
+
+// ---------------------------------------------------------------------------
 // Open loops  (task: things you said you'd do)
 // ---------------------------------------------------------------------------
 export type OpenLoop = {
@@ -594,4 +621,56 @@ export const updateFlowerSettings = (settings: FlowerSettings) =>
 export async function clearAmbientFeed(): Promise<void> {
   const res = await authFetch("/flower/feed", { method: "DELETE" });
   if (!res.ok) throw new Error(`clear ambient feed failed: ${res.status}`);
+}
+
+// ---------------------------------------------------------------------------
+// Headless sign-in  (task: approve a terminal or editor from the browser)
+// ---------------------------------------------------------------------------
+export type CliAuthRequestInfo = {
+  user_code: string;
+  label: string | null;
+  requested_at: string | null;
+  status: "pending" | "approved" | "denied" | "claimed";
+};
+
+/** Details of a pending `ember login`, so the browser can say what's asking. */
+export async function getCliAuthRequest(code: string): Promise<CliAuthRequestInfo> {
+  const res = await authFetch(`/auth/cli/request?code=${encodeURIComponent(code)}`, { cache: "no-store" });
+  if (res.status === 404) throw new Error("That code has expired or doesn't exist.");
+  if (!res.ok) throw new Error(`Couldn't look up that code (${res.status}).`);
+  return res.json();
+}
+
+/**
+ * Approve or deny a pending sign-in. The key is issued to whoever confirms
+ * here, so this is the step that has to be a signed-in browser.
+ */
+export async function resolveCliAuthRequest(
+  userCode: string,
+  approve: boolean,
+): Promise<{ status: string }> {
+  const res = await authFetch("/auth/cli/resolve", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ user_code: userCode, approve }),
+  });
+  if (res.status === 404) throw new Error("That code has expired or doesn't exist.");
+  if (!res.ok) throw new Error(`Couldn't complete that (${res.status}).`);
+  return res.json();
+}
+
+export type ApiKeyRecord = {
+  id: string;
+  prefix: string;
+  label: string | null;
+  created_at: string | null;
+  last_used_at: string | null;
+};
+
+/** Every machine currently signed in. The keys themselves can't be shown again. */
+export const getApiKeys = () => getJSON<ApiKeyRecord[]>("/auth/keys");
+
+export async function revokeApiKey(keyId: string): Promise<void> {
+  const res = await authFetch(`/auth/keys/${keyId}`, { method: "DELETE" });
+  if (!res.ok) throw new Error(`revoke failed: ${res.status}`);
 }
