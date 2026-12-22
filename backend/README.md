@@ -13,23 +13,16 @@ The backend of the Ember AI conversational agent, built with **FastAPI** and **L
 
 ## Installation & Setup
 
-1. Copy the example environment file:
+1. Copy the example environment file and fill in your API keys:
    ```bash
    cp .env.example .env
    ```
-2. Fill in your actual API keys in `.env`.
-3. Set up a Python virtual environment and install dependencies:
+2. From the repository root, start the stack:
    ```bash
-   python3 -m venv venv
-   source venv/bin/activate
-   pip install -r requirements.txt
-   ```
-4. Start the backend services (FastAPI, PostgreSQL, Redis):
-   ```bash
-   ./start_backend.sh
+   nix develop
    ```
 
-The FastAPI server will start on `http://localhost:8080`.
+This starts PostgreSQL (with pgvector), Redis, the FastAPI server on `http://127.0.0.1:8080` and the frontend. The Python virtualenv is created and kept in sync with `requirements.txt` automatically. Use `emberctl logs backend` to follow the server log and `emberctl restart backend` to restart it. See the [root README](../README.md#running-ember-with-nix) for details.
 
 ## Project Structure
 - `agent/`: Contains the LangGraph implementation, including the supervisor architecture and memory lifecycle scripts (decay/resurfacing).

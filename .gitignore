@@ -43,3 +43,6 @@ venv/
 .devenv.flake.nix
 devenv.local.nix
 .direnv/
+
+# nix develop state: database, venv, logs, pids
+.dev/

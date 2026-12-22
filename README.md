@@ -23,59 +23,69 @@ The agent can autonomously recall past interactions, proactively nudge you with 
 - **Database**: PostgreSQL (with `pgvector` for embeddings), Redis (for caching and sensory buffer)
 - **AI/LLMs**: NVIDIA NIM endpoints (Mistral, DeepSeek, Llama, FLUX, etc.), OpenAI (fallback compatibility)
 
-## Prerequisites
+## Running Ember with Nix
 
-- **Docker** and **Docker Compose** (for running PostgreSQL and Redis)
-- **Python 3.10+** (for the FastAPI backend)
-- **Node.js 18+** and **pnpm** (for the Next.js frontend)
-- NVIDIA NIM API Keys (or alternative OpenAI-compatible endpoints)
+The whole stack runs from one command. [Nix](https://nixos.org/download) provides every tool at a pinned version (Python, Node, pnpm, PostgreSQL with pgvector, Redis), so nothing needs to be installed globally and Docker is not needed.
 
-## Installation & Setup
+### Prerequisites
 
-### 1. Clone the repository
+- **Nix** with flakes enabled (`experimental-features = nix-command flakes` in `~/.config/nix/nix.conf`)
+- Linux (x86_64 or aarch64)
+- NVIDIA NIM API keys (or alternative OpenAI-compatible endpoints)
+
+### 1. Clone and add your keys
+
 ```bash
 git clone https://github.com/tushar-1226/Ember.git
 cd Ember
+cp backend/.env.example backend/.env
 ```
 
-### 2. Backend Setup
-Navigate to the backend directory and set up your environment variables:
-```bash
-cd backend
-cp .env.example .env
-```
-Open `.env` and fill in your actual API keys (e.g., `FLUX_API_KEY`, `NEMOTRON_API_KEY`, `MISTRAL_API_KEY`, etc.).
+Fill in your API keys in `backend/.env` (e.g. `NEMOTRON_API_KEY`, `FLUX_API_KEY`, `MISTRAL_API_KEY`). `frontend/.env.local` should contain:
 
-Set up the Python virtual environment:
-```bash
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-```
-
-Start the backend (this will automatically spin up the required Postgres and Redis Docker containers and launch the FastAPI server on port 8080):
-```bash
-./start_backend.sh
-```
-
-### 3. Frontend Setup
-Open a new terminal window, navigate to the frontend directory, and install dependencies:
-```bash
-cd frontend
-pnpm install
-```
-
-Make sure your frontend environment variables are set. `frontend/.env.local` should contain:
 ```env
 NEXT_PUBLIC_API_URL=http://localhost:8080
 ```
 
-Start the development server:
+You don't need to set `POSTGRES_URL` or `REDIS_URL`: the Nix shell sets them, and its values take precedence over `.env`.
+
+### 2. Start everything
+
 ```bash
-pnpm run dev
+nix develop
 ```
 
-Visit `http://localhost:3000` in your browser to start chatting with Ember!
+This starts four services, then leaves you in a shell:
+
+| Service  | Address                      |
+| -------- | ---------------------------- |
+| Postgres | `127.0.0.1:5433`, database `memoryagent`, with `pgvector` |
+| Redis    | `127.0.0.1:6379`             |
+| Backend  | http://127.0.0.1:8080 (API docs at `/docs`) |
+| Frontend | http://localhost:3000        |
+
+Typing `exit` stops all four. The first run takes a few minutes because it installs the Python and Node packages; after that, packages are reinstalled only when `backend/requirements.txt` or `frontend/pnpm-lock.yaml` changes.
+
+### Day-to-day commands
+
+Inside the shell:
+
+```bash
+emberctl status              # what is running
+emberctl logs backend        # follow a log: postgres, redis, backend, frontend
+emberctl restart frontend    # restart one service (or all, with no argument)
+emberctl down / emberctl up  # stop or start everything by hand
+```
+
+`python`, `pip` and `pytest` use the project's virtualenv, and `psql` and `redis-cli` connect to Ember's own database and Redis without any flags.
+
+- A second terminal running `nix develop` reuses the services that are already running. They stop when the first terminal exits.
+- `nix develop --command <cmd>` does not start the services, so one-off commands stay fast. Run `emberctl up` and `emberctl down` yourself if the command needs them.
+- `EMBER_NO_AUTOSTART=1 nix develop` opens the shell with the tools only.
+
+### Where things live
+
+The Nix setup is `flake.nix` plus `nix/backend.nix` and `nix/frontend.nix`. All local state lives in `.dev/` (gitignored): the database cluster, the Redis dump, the Python virtualenv, logs and pid files. Delete `.dev/` to start again from an empty database.
 
 ## Security Note
 
