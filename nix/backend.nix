@@ -187,9 +187,31 @@ let
       esac
     '';
   };
+
+  # Retrieval eval (backend/evals/retrieval). Needs only Postgres; if it wasn't
+  # running, it is started for the eval and stopped again afterwards.
+  evalSvc = pkgs.writeShellApplication {
+    name = "ember-eval";
+    runtimeInputs = [ postgresSvc backendSvc pkgs.coreutils pkgs.gnugrep ];
+    # The shared prelude defines helpers this script doesn't need.
+    excludeShellChecks = [ "SC2329" ];
+    text = prelude + ''
+      export LD_LIBRARY_PATH="${pythonLibPath}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+      ember-backend venv
+      started=""
+      if ! ember-postgres status | grep -q running; then
+        ember-postgres start
+        started=1
+      fi
+      status=0
+      (cd "$EMBER_ROOT/backend" && "$DEV/venv/bin/python" -m evals.retrieval.run "$@") || status=$?
+      if [ -n "$started" ]; then ember-postgres stop; fi
+      exit "$status"
+    '';
+  };
 in
 {
-  packages = [ python postgres pkgs.redis postgresSvc redisSvc backendSvc ];
+  packages = [ python postgres pkgs.redis postgresSvc redisSvc backendSvc evalSvc ];
 
   # Static environment for the shell. PGHOST is set in the shellHook because it
   # depends on where the repo is checked out.

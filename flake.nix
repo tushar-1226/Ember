@@ -77,6 +77,10 @@
                   for s in ''${2:-$all}; do svc "$s" stop || true; done
                   if [ -z "''${2:-}" ]; then up; else svc "$2" start; fi
                   ;;
+                eval)
+                  shift
+                  ember-eval "$@"
+                  ;;
                 logs)
                   name="''${2:-backend}"
                   [ -f "$LOGS/$name.log" ] || die "logs" "no log for '$name' (try: $all)"
@@ -89,6 +93,7 @@
               emberctl status              what is running
               emberctl restart [service]   restart one service, or all of them
               emberctl logs [service]      follow a log (default: backend)
+              emberctl eval [--misses]     run the retrieval eval (see backend/evals/retrieval)
               EOF
                   ;;
               esac

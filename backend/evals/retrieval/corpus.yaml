@@ -1,0 +1,521 @@
+# Retrieval eval corpus: the memories of one fictional user.
+#
+# Frozen on purpose. Changing a memory changes what every past score meant, so
+# add new memories (and queries for them) instead of editing old ones, and note
+# the change in README.md.
+#
+# Fields
+#   key         stable id, referenced from queries.yaml
+#   type        semantic (a fact) or procedural (a workflow)
+#   text        semantic only: the fact, phrased the way Ember's extractor writes it
+#   name, description, steps
+#               procedural only: embedded as "name: description. Steps: a → b"
+#               exactly as MemoryStore.add_procedural does
+#   category    semantic only
+#   days_ago    when the memory was last reinforced, relative to the run
+#   confidence  defaults to 1.0
+#   status      superseded marks an outdated belief; it must never be retrieved
+#   superseded_by
+#               the key of the fact that replaced it
+#
+# Hard distractors are deliberate: Sam Okafor vs cousin Samir, Dr. Mehra vs
+# Mr. Mehra, Kestrel the service vs the kestrel bird, the Redis outage vs an
+# opinion about Redis.
+
+memories:
+  # --- Work ---------------------------------------------------------------
+  - key: work-role
+    type: semantic
+    category: work
+    text: "User works as a backend engineer at Lumora, a logistics startup in Bangalore."
+    days_ago: 120
+  - key: work-manager
+    type: semantic
+    category: work
+    text: "User's manager is Sam Okafor, who runs the platform team."
+    days_ago: 60
+  - key: work-skip
+    type: semantic
+    category: work
+    text: "User's skip-level manager is Priya Raghavan, the VP of Engineering."
+    days_ago: 90
+  - key: work-project-kestrel
+    type: semantic
+    category: work
+    text: "User leads Kestrel, the internal service that assigns delivery routes to drivers."
+    days_ago: 30
+  - key: work-kestrel-stack
+    type: semantic
+    category: work
+    text: "Kestrel is written in Go and stores route plans in PostgreSQL."
+    days_ago: 45
+  - key: work-ticket
+    type: semantic
+    category: work
+    text: "User is fixing PAY-4821, a bug where refunds are issued twice when the payment webhook retries."
+    days_ago: 3
+  - key: work-error-code
+    type: semantic
+    category: work
+    text: "Error E1047 in Kestrel means the map provider returned no route for an address."
+    days_ago: 20
+  - key: work-oncall
+    type: semantic
+    category: work
+    text: "User is on call every third week, and the on-call handoff is on Monday at 10am."
+    days_ago: 25
+  - key: work-standup
+    type: semantic
+    category: work
+    text: "The platform team's standup is at 11:15 every weekday on Google Meet."
+    days_ago: 50
+  - key: work-q3-deck
+    type: semantic
+    category: work
+    text: "User is preparing the Q3 roadmap deck for Priya, due on Thursday."
+    days_ago: 2
+  - key: work-coworker-ananya
+    type: semantic
+    category: work
+    text: "Ananya Iyer is a frontend engineer who pairs with the user on the driver app."
+    days_ago: 40
+  - key: work-coworker-ravi
+    type: semantic
+    category: work
+    text: "Ravi Menon from the data team owns the delivery-time dashboards in Metabase."
+    days_ago: 70
+  - key: work-promotion
+    type: semantic
+    category: goal
+    text: "User wants to be promoted to senior engineer in the March review cycle."
+    days_ago: 15
+  - key: work-meetings
+    type: semantic
+    category: preference
+    text: "User finds long meetings draining and prefers decisions written up in a doc."
+    days_ago: 80
+  - key: work-editor
+    type: semantic
+    category: preference
+    text: "User codes in Neovim with the Catppuccin theme."
+    days_ago: 100
+  - key: work-laptop
+    type: semantic
+    category: environment
+    text: "User's work laptop is a ThinkPad X1 Carbon running Fedora."
+    days_ago: 110
+  - key: work-incident
+    type: semantic
+    category: work
+    text: "Last month Kestrel went down when the Redis cluster ran out of memory, and the user wrote the postmortem."
+    days_ago: 28
+  - key: work-interviews
+    type: semantic
+    category: work
+    text: "User interviews backend candidates on Wednesdays and asks a rate-limiter design question."
+    days_ago: 35
+  - key: work-redis-opinion
+    type: semantic
+    category: opinion
+    text: "User thinks Redis should never be used as a primary database."
+    days_ago: 65
+  - key: work-learning-budget
+    type: semantic
+    category: work
+    text: "Lumora gives a ₹50,000 yearly learning budget, which the user wants to spend on a system design course."
+    days_ago: 22
+
+  # --- Health and food ----------------------------------------------------
+  - key: health-vegetarian
+    type: semantic
+    category: preference
+    text: "User is vegetarian and does not eat eggs."
+    days_ago: 10
+  - key: diet-old
+    type: semantic
+    category: preference
+    text: "User eats chicken occasionally but avoids red meat."
+    days_ago: 200
+    status: superseded
+    superseded_by: health-vegetarian
+  - key: health-lactose
+    type: semantic
+    category: health
+    text: "User is lactose intolerant, so milk tea upsets their stomach."
+    days_ago: 55
+  - key: health-allergy
+    type: semantic
+    category: health
+    text: "User is allergic to cashews."
+    days_ago: 150
+  - key: health-dentist
+    type: semantic
+    category: health
+    text: "User has a dentist appointment with Dr. Mehra on the 14th for a root canal follow-up."
+    days_ago: 4
+  - key: health-gp
+    type: semantic
+    category: health
+    text: "User's general physician is Dr. Kulkarni at Sakra Hospital."
+    days_ago: 130
+  - key: health-gym
+    type: semantic
+    category: routine
+    text: "User goes to the gym on Monday, Wednesday and Friday mornings at 7am."
+    days_ago: 12
+  - key: gym-old
+    type: semantic
+    category: routine
+    text: "User works out in the evenings after work."
+    days_ago: 160
+    status: superseded
+    superseded_by: health-gym
+  - key: health-run-goal
+    type: semantic
+    category: goal
+    text: "User is training to run a 10K in under 55 minutes at the Bengaluru Marathon in October."
+    days_ago: 18
+  - key: health-knee
+    type: semantic
+    category: health
+    text: "User has a weak left knee and avoids deep squats."
+    days_ago: 95
+  - key: health-sleep
+    type: semantic
+    category: routine
+    text: "User tries to sleep by 11:30pm and keeps the phone outside the bedroom."
+    days_ago: 48
+  - key: health-meds
+    type: semantic
+    category: health
+    text: "User takes a vitamin D supplement every morning after breakfast."
+    days_ago: 33
+  - key: health-blood-test
+    type: semantic
+    category: health
+    text: "User's last blood test showed low vitamin D levels."
+    days_ago: 40
+  - key: pref-coffee
+    type: semantic
+    category: preference
+    text: "User drinks black coffee with no sugar, usually two cups before noon."
+    days_ago: 26
+
+  # --- Family, friends, pets ----------------------------------------------
+  - key: fam-mother
+    type: semantic
+    category: personal
+    text: "User's mother, Sunita, lives in Jaipur and calls every Sunday evening."
+    days_ago: 75
+  - key: fam-sister
+    type: semantic
+    category: personal
+    text: "User's younger sister Meera is studying architecture at CEPT in Ahmedabad."
+    days_ago: 85
+  - key: fam-sister-birthday
+    type: semantic
+    category: personal
+    text: "Meera's birthday is on 9 November."
+    days_ago: 140
+  - key: fam-father
+    type: semantic
+    category: personal
+    text: "User's father had knee replacement surgery in August and is still recovering."
+    days_ago: 21
+  - key: fam-cousin-samir
+    type: semantic
+    category: personal
+    text: "User's cousin Samir runs a bakery in Jaipur."
+    days_ago: 115
+  - key: partner
+    type: semantic
+    category: personal
+    text: "Arjun is the user's partner; they have been together for four years."
+    days_ago: 60
+  - key: partner-anniversary
+    type: semantic
+    category: personal
+    text: "User and Arjun's anniversary is on 2 June."
+    days_ago: 170
+  - key: partner-food
+    type: semantic
+    category: preference
+    text: "Arjun can't handle spicy food."
+    days_ago: 90
+  - key: friend-kabir
+    type: semantic
+    category: personal
+    text: "Kabir is the user's college friend who works at a fintech in Mumbai."
+    days_ago: 100
+  - key: friend-kabir-wedding
+    type: semantic
+    category: personal
+    text: "Kabir is getting married in Udaipur on 18 January, and the user will be in the baraat."
+    days_ago: 9
+  - key: friend-neha
+    type: semantic
+    category: personal
+    text: "Neha is the user's climbing partner at the bouldering gym in Indiranagar."
+    days_ago: 37
+  - key: pet-dog
+    type: semantic
+    category: personal
+    text: "User has a beagle named Biscuit who is scared of thunderstorms."
+    days_ago: 58
+  - key: pet-vet
+    type: semantic
+    category: personal
+    text: "Biscuit's vet is Cessna Lifeline in Domlur, and his vaccination is due in December."
+    days_ago: 14
+  - key: misc-teacher-mehra
+    type: semantic
+    category: personal
+    text: "User's school physics teacher, Mr. Mehra, is the reason they studied engineering."
+    days_ago: 180
+
+  # --- Home and money -----------------------------------------------------
+  - key: home-city-old
+    type: semantic
+    category: personal
+    text: "User lives in Pune."
+    days_ago: 300
+    status: superseded
+    superseded_by: home-city
+  - key: home-city
+    type: semantic
+    category: personal
+    text: "User moved to Bangalore in April and lives in HSR Layout."
+    days_ago: 30
+  - key: home-rent
+    type: semantic
+    category: finance
+    text: "User's rent is ₹38,000 a month, due on the 5th."
+    days_ago: 27
+  - key: home-landlord
+    type: semantic
+    category: personal
+    text: "User's landlord is Mr. Shetty, who prefers to be paid over UPI."
+    days_ago: 64
+  - key: home-commute
+    type: semantic
+    category: routine
+    text: "User rides to the Lumora office in Koramangala, which takes about 20 minutes."
+    days_ago: 44
+  - key: home-wfh
+    type: semantic
+    category: routine
+    text: "User works from home on Tuesdays and Fridays."
+    days_ago: 52
+  - key: home-internet
+    type: semantic
+    category: environment
+    text: "User's internet provider is ACT Fibernet, account number 1180457."
+    days_ago: 125
+  - key: vehicle
+    type: semantic
+    category: personal
+    text: "User rides a Royal Enfield Classic 350, last serviced at 9,800 km."
+    days_ago: 38
+  - key: fin-sip
+    type: semantic
+    category: finance
+    text: "User invests ₹15,000 a month in an index-fund SIP on the 10th."
+    days_ago: 66
+  - key: fin-car-goal
+    type: semantic
+    category: goal
+    text: "User is saving ₹3 lakh for a car down payment by next June."
+    days_ago: 19
+  - key: fin-car-model
+    type: semantic
+    category: goal
+    text: "User is considering a Tata Nexon EV as their first car."
+    days_ago: 16
+  - key: fin-tax
+    type: semantic
+    category: finance
+    text: "User is on the new tax regime and files returns through ClearTax."
+    days_ago: 145
+  - key: fin-credit-card
+    type: semantic
+    category: finance
+    text: "User's HDFC credit card bill is due on the 22nd of every month."
+    days_ago: 73
+
+  # --- Learning, hobbies, preferences --------------------------------------
+  - key: learn-rust
+    type: semantic
+    category: learning
+    text: "User is learning Rust by working through the Rustlings exercises."
+    days_ago: 11
+  - key: learn-book
+    type: semantic
+    category: learning
+    text: "User is reading Designing Data-Intensive Applications and is on chapter 7, about transactions."
+    days_ago: 6
+  - key: learn-japanese
+    type: semantic
+    category: learning
+    text: "User studies Japanese on Duolingo and wants to pass JLPT N5 next July."
+    days_ago: 29
+  - key: hobby-climbing
+    type: semantic
+    category: hobby
+    text: "User goes bouldering on weekends and is working on V4 problems."
+    days_ago: 23
+  - key: hobby-guitar
+    type: semantic
+    category: hobby
+    text: "User plays acoustic guitar and is learning fingerstyle."
+    days_ago: 88
+  - key: hobby-music
+    type: semantic
+    category: preference
+    text: "User's favourite artist is Prateek Kuhad."
+    days_ago: 135
+  - key: hobby-chess
+    type: semantic
+    category: hobby
+    text: "User plays rapid chess on Lichess and is rated about 1650."
+    days_ago: 77
+  - key: hobby-cooking
+    type: semantic
+    category: hobby
+    text: "User loves cooking South Indian food, especially bisi bele bath."
+    days_ago: 49
+  - key: hobby-birdwatching
+    type: semantic
+    category: hobby
+    text: "User likes birdwatching and once spotted a kestrel at Hesaraghatta Lake."
+    days_ago: 160
+  - key: misc-volunteer
+    type: semantic
+    category: personal
+    text: "User volunteers at a weekend coding class for school kids in Koramangala."
+    days_ago: 57
+  - key: misc-plants
+    type: semantic
+    category: routine
+    text: "User keeps a money plant and a snake plant on the balcony and waters them every Thursday."
+    days_ago: 92
+  - key: misc-birthday
+    type: semantic
+    category: personal
+    text: "User's birthday is on 26 February."
+    days_ago: 190
+  - key: pref-answers
+    type: semantic
+    category: preference
+    text: "User prefers short answers with code examples over long explanations."
+    days_ago: 8
+  - key: pref-hinglish
+    type: semantic
+    category: preference
+    text: "User often writes in Hinglish and is happy to get replies in Hinglish."
+    days_ago: 13
+  - key: pref-quiet-hours
+    type: semantic
+    category: preference
+    text: "User doesn't want reminders after 9pm."
+    days_ago: 31
+  - key: pref-window-seat
+    type: semantic
+    category: preference
+    text: "User prefers window seats on flights."
+    days_ago: 175
+  - key: pref-kindle
+    type: semantic
+    category: routine
+    text: "User reads on a Kindle before bed."
+    days_ago: 105
+  - key: phone-old
+    type: semantic
+    category: environment
+    text: "User uses an iPhone 12."
+    days_ago: 260
+    status: superseded
+    superseded_by: phone
+  - key: phone
+    type: semantic
+    category: environment
+    text: "User switched to a Google Pixel 9 in September."
+    days_ago: 42
+
+  # --- Travel -------------------------------------------------------------
+  - key: travel-plan-old
+    type: semantic
+    category: plan
+    text: "User is planning a trip to Japan in November."
+    days_ago: 120
+    status: superseded
+    superseded_by: travel-plan
+  - key: travel-plan
+    type: semantic
+    category: plan
+    text: "User postponed the Japan trip to March next year because of Kabir's wedding."
+    days_ago: 9
+  - key: travel-goa
+    type: semantic
+    category: personal
+    text: "User went to Goa with Arjun last December and stayed in Palolem."
+    days_ago: 210
+  - key: travel-passport
+    type: semantic
+    category: personal
+    text: "User's passport expires in May 2028."
+    days_ago: 155
+
+  # --- Procedural workflows -----------------------------------------------
+  - key: proc-deploy-kestrel
+    type: procedural
+    name: "Deploy Kestrel"
+    description: "How the user ships a Kestrel release to production"
+    steps:
+      - "Merge to main after review"
+      - "Wait for the CI pipeline to pass"
+      - "Tag the release as vX.Y.Z"
+      - "Deploy to staging with ArgoCD and run the smoke tests"
+      - "Promote to production in the 2-4pm window"
+      - "Watch the Grafana error-rate panel for 30 minutes"
+    days_ago: 17
+  - key: proc-oncall-handoff
+    type: procedural
+    name: "On-call handoff"
+    description: "What the user does at the end of an on-call week"
+    steps:
+      - "Review open PagerDuty incidents"
+      - "Post a summary in #platform-oncall"
+      - "Hand over runbook updates"
+      - "Confirm the next engineer has acknowledged"
+    days_ago: 25
+  - key: proc-weekly-review
+    type: procedural
+    name: "Sunday weekly review"
+    description: "The user's Sunday routine for planning the week"
+    steps:
+      - "Check the calendar for next week"
+      - "Pick three priorities"
+      - "Review SIP and spending in the expense sheet"
+      - "Call mom"
+    days_ago: 34
+  - key: proc-meal-prep
+    type: procedural
+    name: "Weekday meal prep"
+    description: "How the user cooks ahead for the work week"
+    steps:
+      - "Soak rajma on Saturday night"
+      - "Cook dal and rajma on Sunday"
+      - "Portion everything into five boxes"
+      - "Chop vegetables for stir-fry"
+    days_ago: 47
+  - key: proc-code-review
+    type: procedural
+    name: "Code review checklist"
+    description: "The user's checklist when reviewing a teammate's change"
+    steps:
+      - "Read the ticket first"
+      - "Run the tests locally"
+      - "Check error handling and logging"
+      - "Look for missing database indexes"
+      - "Leave at most three blocking comments"
+    days_ago: 39
