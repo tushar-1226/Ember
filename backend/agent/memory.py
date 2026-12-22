@@ -3,7 +3,7 @@ import json
 import uuid
 import requests
 from typing import List, Dict, Any, Optional
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import func
 from database import SessionLocal, SemanticFact, ProceduralWorkflow, MemoryEmbedding, DocumentChunk, redis_client, active_facts_clause, active_as_of_clause
@@ -58,18 +58,105 @@ def normalize_durability(value: Optional[str]) -> Optional[str]:
     return v if v in DURABILITIES else None
 
 
+# --- Validity windows ------------------------------------------------------
+# Decaying a transient fact from the day it was learned was the wrong shape:
+# "Kabir's wedding is on 18 January" is fully current until 18 January, then
+# not at all. So a transient fact gets a window instead: full weight until it
+# ends, none after. The end comes from the user's own words (VALIDITY_RUBRIC
+# is what the extractor is told); with no usable words, the window is the
+# rubric's own horizon for "transient", a few weeks. Set before measuring.
+VALIDITY_RUBRIC = (
+    "For a transient fact, valid_until_hint is the user's own words for when it stops being true "
+    "('next Friday', '18 January', 'this week', 'end of March'); use \"\" when they gave none, and "
+    "always \"\" for stable or slow facts."
+)
+TRANSIENT_DEFAULT_WINDOW_DAYS = 30
+
+_MONTHS = {m: i for i, m in enumerate(
+    ["january", "february", "march", "april", "may", "june", "july",
+     "august", "september", "october", "november", "december"], 1)}
+_MONTHS.update({name[:3]: i for name, i in list(_MONTHS.items())})
+_MONTHS["sept"] = 9
+
+
+def _end_of_month(year: int, month: int) -> datetime:
+    first_next = datetime(year + (month == 12), month % 12 + 1, 1)
+    return first_next - timedelta(minutes=1)
+
+
+def resolve_valid_until(hint: Optional[str], stated_at: datetime) -> Optional[datetime]:
+    """When a transient fact stops being true, from the user's own words.
+
+    Tries open_loops.resolve_due first ("Friday", "this week", "in 3 days"),
+    then absolute dates ("18 January", "Jan 18", "on the 18th of January"),
+    months ("March", "end of March", "next month"). A date that has already
+    passed when stated means next year. None when unsure: a wrong end date
+    would hide a current fact, which is worse than the default window.
+    """
+    import re
+    from agent.open_loops import resolve_due
+
+    if not hint or not hint.strip():
+        return None
+    due = resolve_due(hint, stated_at)
+    if due:
+        return due
+    h = re.sub(r"\b(on|by|until|till|the|of|around|before)\b", " ", hint.strip().lower())
+    h = re.sub(r"(\d+)(st|nd|rd|th)\b", r"\1", h)
+    h = re.sub(r"[,.]", " ", " ".join(h.split())).strip()
+    h = " ".join(h.split())
+
+    if h == "next month":
+        y, m = (stated_at.year + 1, 1) if stated_at.month == 12 else (stated_at.year, stated_at.month + 1)
+        return _end_of_month(y, m)
+
+    def roll(d: datetime) -> datetime:
+        # "18 January" said in December means the coming one.
+        return d.replace(year=d.year + 1) if d < stated_at - timedelta(days=1) else d
+
+    m = re.fullmatch(r"(\d{1,2}) ([a-z]+)(?: (\d{4}))?", h) or None
+    if m and m.group(2) in _MONTHS:
+        day, month, year = int(m.group(1)), _MONTHS[m.group(2)], m.group(3)
+    else:
+        m = re.fullmatch(r"([a-z]+) (\d{1,2})(?: (\d{4}))?", h)
+        if m and m.group(1) in _MONTHS:
+            month, day, year = _MONTHS[m.group(1)], int(m.group(2)), m.group(3)
+        else:
+            m = re.fullmatch(r"(?:end )?(?:in )?([a-z]+)(?: (\d{4}))?", h)
+            if m and m.group(1) in _MONTHS:
+                month, year = _MONTHS[m.group(1)], m.group(2)
+                end = _end_of_month(int(year) if year else stated_at.year, month)
+                return end if year else roll(end)
+            return None
+    try:
+        d = datetime(int(year) if year else stated_at.year, month, day, 23, 59)
+    except ValueError:
+        return None
+    return d if year else roll(d)
+
+
 def recency_weight(category: Optional[str], days_since: float, mode: str = "durability",
-                   durability: Optional[str] = None) -> float:
+                   durability: Optional[str] = None, valid_until: Optional[datetime] = None,
+                   now: Optional[datetime] = None) -> float:
     """Recency in [0, 1] for the weighted ranker.
 
+    mode="validity": a transient fact counts fully inside its validity window
+    (until valid_until, or TRANSIENT_DEFAULT_WINDOW_DAYS when it has none) and
+    not at all after; other facts decay as in "durability".
     mode="durability": exponential decay with the half-life of the fact's
     durability label, or of its category when it has no label.
     mode="category": the category's half-life only, ignoring the label.
     mode="flat": the original 1/(1 + days/14) for every memory.
-    The last two are kept so the eval can compare all three.
+    The other modes are kept so the eval can compare them.
     """
     if mode == "flat":
         return 1.0 / (1.0 + days_since / 14.0)
+    if mode == "validity":
+        if valid_until is not None:
+            return 1.0 if (now or datetime.utcnow()) <= valid_until else 0.0
+        if normalize_durability(durability) == "transient":
+            return 1.0 if days_since <= TRANSIENT_DEFAULT_WINDOW_DAYS else 0.0
+        mode = "durability"
     label = normalize_durability(durability) if mode == "durability" else None
     if label:
         half_life = _DURABILITY_HALF_LIFE[label]
@@ -146,14 +233,20 @@ def _excluded_fact_ids(db, user_id: str, as_of: Optional[datetime] = None):
 
     With `as_of`, the exclusion becomes "not believed on that date" instead of
     "not believed now" — which is what lets Ember answer as its past self.
-    Procedural workflows carry no revision columns and are never excluded.
+    Procedural workflows carry no revision columns, so they are never excluded
+    for being replaced; but one learned after `as_of` didn't exist yet, so it
+    is excluded then (a NULL created_at counts as known, as for facts).
     """
     q = db.query(SemanticFact.id).filter(SemanticFact.user_id == user_id)
     if as_of is None:
-        q = q.filter(SemanticFact.status == "superseded")
-    else:
-        q = q.filter(~active_as_of_clause(as_of))
-    return q.subquery().select()
+        return q.filter(SemanticFact.status == "superseded").subquery().select()
+    q = q.filter(~active_as_of_clause(as_of))
+    later_workflows = db.query(ProceduralWorkflow.id).filter(
+        ProceduralWorkflow.user_id == user_id,
+        ProceduralWorkflow.created_at.isnot(None),
+        ProceduralWorkflow.created_at > as_of,
+    )
+    return q.union(later_workflows).subquery().select()
 
 
 class MemoryStore:
@@ -225,11 +318,15 @@ class MemoryStore:
             ]
 
     @staticmethod
-    def add_semantic(fact: str, category: str, entity: str, user_id: str, confidence: float = 1.0, session_id: Optional[str] = None, durability: Optional[str] = None) -> Optional[str]:
+    def add_semantic(fact: str, category: str, entity: str, user_id: str, confidence: float = 1.0, session_id: Optional[str] = None, durability: Optional[str] = None, valid_until_hint: Optional[str] = None) -> Optional[str]:
         """Store a semantic fact. Returns the new fact's id, or None when the
         fact was a duplicate and merely reinforced an existing row — callers use
         that to tell "newly learned" from "heard again"."""
         durability = normalize_durability(durability)
+        valid_until_hint = (valid_until_hint or "").strip() or None
+        if durability != "transient":
+            valid_until_hint = None  # only a transient fact has an end
+        valid_until = resolve_valid_until(valid_until_hint, datetime.utcnow())
         with SessionLocal() as db:
             # Dedup: the extractor runs on every message, so the same fact
             # ("The user's name is Tushar") is re-derived constantly. If we
@@ -254,6 +351,9 @@ class MemoryStore:
                     existing.created_at = existing.timestamp
                 if durability and not existing.durability:
                     existing.durability = durability
+                if valid_until and not existing.valid_until:
+                    existing.valid_until = valid_until
+                    existing.valid_until_hint = valid_until_hint
                 db.commit()
                 return None
 
@@ -266,6 +366,8 @@ class MemoryStore:
                 category=category,
                 entity=entity,
                 durability=durability,
+                valid_until=valid_until,
+                valid_until_hint=valid_until_hint,
                 confidence=confidence,
                 timestamp=now,
                 session_id=session_id,
@@ -419,24 +521,31 @@ class MemoryStore:
         return [{**first_seen[k], "fused_score": round(fused[k], 5), "subqueries": searches[1:]} for k in ranked]
 
     @staticmethod
-    def search_memories_weighted(query: str, user_id: str, top_k: int = 5, pool_size: int = 20, recency: str = "category") -> List[Dict[str, Any]]:
+    def search_memories_weighted(query: str, user_id: str, top_k: int = 5, pool_size: int = 20, recency: str = "validity",
+                                 as_of: Optional[datetime] = None) -> List[Dict[str, Any]]:
         """Same candidate pool as `search_memories`, but re-ranked by a
         combined signal (similarity + confidence + recency) instead of raw
         vector distance alone — the consolidation/decay-aware alternative
         the Memory Lab compares against the naive ordering.
 
-        recency picks the decay (see recency_weight): "category" (default)
-        uses the fact's category, "durability" the extractor's label, "flat"
-        the original single curve. Category is the default because it scored
-        best of the three on the retrieval eval (2026-12-22). Durability lost
-        because it decays a transient fact from the day it was learned, while
-        an upcoming event or ongoing recovery stays fully relevant until it ends;
-        that wants a validity window, not a decay curve."""
+        recency picks the decay (see recency_weight): "validity" (default)
+        gives a transient fact full weight until its validity window ends;
+        "durability" decays it from the day it was learned; "category" uses
+        the fact's category; "flat" is the original single curve. Validity is
+        the default because, on the retrieval eval (2026-12-22), it was the
+        only one at or above plain vector search on every metric, on both the
+        main and the held-out set. Durability lost because an upcoming event
+        or ongoing recovery stays fully relevant until it ends.
+
+        This is what the agent retrieves with. With `as_of` it searches the
+        beliefs held on that date, and judges recency and validity windows as
+        of that date too. Results carry the same fields as `search_memories`
+        (timestamp, session_id for provenance chips) plus the score."""
         query_emb = get_query_embedding(query)
         if query_emb is None:
             return []
 
-        now = datetime.utcnow()
+        now = as_of or datetime.utcnow()
         candidates = []
         with SessionLocal() as db:
             distance_col = MemoryEmbedding.embedding.cosine_distance(query_emb).label("distance")
@@ -444,7 +553,7 @@ class MemoryStore:
                 db.query(MemoryEmbedding, distance_col)
                 .filter(
                     MemoryEmbedding.user_id == user_id,
-                    ~MemoryEmbedding.memory_id.in_(_excluded_fact_ids(db, user_id)),
+                    ~MemoryEmbedding.memory_id.in_(_excluded_fact_ids(db, user_id, as_of)),
                 )
                 .order_by(distance_col)
                 .limit(pool_size)
@@ -456,24 +565,32 @@ class MemoryStore:
                 last_touched = None
                 category = None  # procedural workflows have neither: slow default
                 durability = None
+                valid_until = None
+                timestamp = None
+                session_id = None
                 if row.memory_type == "semantic":
                     source = db.query(SemanticFact).filter(SemanticFact.id == row.memory_id).first()
                     if source:
                         confidence = source.confidence if source.confidence is not None else 1.0
                         last_touched = source.last_accessed or source.timestamp
+                        timestamp = source.timestamp
+                        session_id = source.session_id
                         category = source.category
                         durability = source.durability
+                        valid_until = source.valid_until
                 elif row.memory_type == "procedural":
                     source = db.query(ProceduralWorkflow).filter(ProceduralWorkflow.id == row.memory_id).first()
                     if source:
                         confidence = source.confidence if source.confidence is not None else 1.0
                         last_touched = source.timestamp
+                        timestamp = source.timestamp
+                        session_id = source.session_id
 
                 # Cosine distance is 0 (identical) to ~2 (opposite); clamp to
                 # keep the similarity term in [0, 1] for a stable blend.
                 similarity = max(0.0, 1.0 - min(float(distance), 1.0))
                 days_since = max(0.0, (now - last_touched).total_seconds() / 86400.0) if last_touched else 30.0
-                recency_score = recency_weight(category, days_since, recency, durability)
+                recency_score = recency_weight(category, days_since, recency, durability, valid_until, now)
 
                 weighted_score = 0.6 * similarity + 0.3 * max(0.0, min(1.0, confidence)) + 0.1 * recency_score
 
@@ -483,14 +600,14 @@ class MemoryStore:
                     "memory_id": row.memory_id,
                     "content": row.content,
                     "confidence": confidence,
+                    "timestamp": timestamp.isoformat() if timestamp else None,
+                    "session_id": session_id,
                     "similarity": round(similarity, 4),
                     "score": round(weighted_score, 4),
                 })
 
         candidates.sort(key=lambda c: c["score"], reverse=True)
         return candidates[:top_k]
-
-        return results
 
     # ------------------------------------------------------------------------
     # DOCUMENT CHUNK SEARCH (Vector Similarity for uploaded files)

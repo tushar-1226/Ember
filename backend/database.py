@@ -62,6 +62,10 @@ class SemanticFact(Base):
     # labelled by the extractor (agent/memory.py DURABILITY_RUBRIC). Drives
     # recency decay in weighted retrieval. NULL for facts stored before it.
     durability = Column(String, nullable=True)
+    # When a transient fact stops being true: resolved from the user's words
+    # (valid_until_hint, kept for audit) by agent/memory.py resolve_valid_until.
+    valid_until = Column(DateTime, nullable=True)
+    valid_until_hint = Column(String, nullable=True)
 
 class ProceduralWorkflow(Base):
     __tablename__ = "procedural_workflows"
@@ -335,6 +339,8 @@ def _add_new_columns():
     """Columns added after their table existed; create_all() won't add them."""
     with engine.begin() as conn:
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS durability VARCHAR"))
+        conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS valid_until TIMESTAMP"))
+        conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS valid_until_hint VARCHAR"))
 
 
 # Tables holding a vector column sized by EMBED_DIM.

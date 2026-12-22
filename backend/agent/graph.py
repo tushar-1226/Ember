@@ -209,7 +209,10 @@ def call_model(state: State, config: RunnableConfig):
             if isinstance(latest_query, str) and len(latest_query) > 5:
                 from agent.memory import MemoryStore
                 as_of = config.get("configurable", {}).get("as_of")
-                memories = MemoryStore.search_memories(
+                # Weighted (similarity + confidence + recency with validity
+                # windows): at or above plain vector search on every metric of
+                # the retrieval eval, main and held-out (backend/evals/retrieval).
+                memories = MemoryStore.search_memories_weighted(
                     latest_query, user_id=user_id, top_k=5, as_of=as_of
                 )
                 if memories:

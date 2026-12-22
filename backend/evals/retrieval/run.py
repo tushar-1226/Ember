@@ -59,7 +59,7 @@ def load_dataset(queries_file: str = "queries.yaml"):
 
 def dataset_hash(queries_file: str = "queries.yaml") -> str:
     h = hashlib.sha256()
-    for name in ("corpus.yaml", queries_file, "durability_labels.yaml"):
+    for name in ("corpus.yaml", queries_file, "durability_labels.yaml", "validity_labels.yaml"):
         if (HERE / name).exists():
             h.update((HERE / name).read_bytes())
     return h.hexdigest()[:12]
@@ -239,15 +239,26 @@ def load_durability() -> Dict[str, str]:
     return yaml.safe_load(path.read_text())["labels"]
 
 
+def load_validity() -> Dict[str, str]:
+    """Validity hints from label_validity.py, or {} if never generated."""
+    path = HERE / "validity_labels.yaml"
+    if not path.exists():
+        print("no validity_labels.yaml: run `python -m evals.retrieval.label_validity` to create it")
+        return {}
+    return yaml.safe_load(path.read_text())["hints"]
+
+
 def seed(corpus: List[dict], cache: EmbeddingCache, embed_passage) -> None:
     """Replace the eval user's memories with the corpus."""
     from database import SessionLocal, SemanticFact, ProceduralWorkflow, MemoryEmbedding, init_db
+    from agent.memory import resolve_valid_until
 
     init_db()
     now = datetime.utcnow()
     by_key = {m["key"]: m for m in corpus}
     replaces = {m["superseded_by"]: m["key"] for m in corpus if m.get("status") == "superseded"}
     durability = load_durability()
+    validity = load_validity()
 
     def when(m: dict) -> datetime:
         return now - timedelta(days=m["days_ago"])
@@ -267,6 +278,9 @@ def seed(corpus: List[dict], cache: EmbeddingCache, embed_passage) -> None:
                     fact=m["text"],
                     category=m["category"],
                     durability=durability.get(m["key"]),
+                    # Resolved the way add_semantic does, from when it was learned.
+                    valid_until=resolve_valid_until(validity.get(m["key"]), when(m)),
+                    valid_until_hint=validity.get(m["key"]) or None,
                     entity="User",
                     confidence=m.get("confidence", 1.0),
                     timestamp=when(m),
@@ -314,10 +328,15 @@ def build_retrievers(decompose: Callable[[str], List[str]]) -> Dict[str, Callabl
     return {
         # What the agent uses today: pgvector cosine distance alone.
         "vector": lambda q, n: MemoryStore.search_memories(q, user_id=EVAL_USER, top_k=n),
-        # Similarity blended with confidence and recency over a 20-result pool;
-        # recency fades by the half-life of the fact's category.
+        # Similarity blended with confidence and recency over a 20-result pool.
+        # Default recency: durability decay for stable and slow facts, and a
+        # validity window for transient ones (full weight until it ends).
         "weighted": lambda q, n: MemoryStore.search_memories_weighted(
             q, user_id=EVAL_USER, top_k=n, pool_size=max(20, n)
+        ),
+        # The same blend, with the half-life taken from the fact's category.
+        "weighted-category": lambda q, n: MemoryStore.search_memories_weighted(
+            q, user_id=EVAL_USER, top_k=n, pool_size=max(20, n), recency="category"
         ),
         # The same blend, with the half-life taken from the extractor's
         # durability label (durability_labels.yaml) instead.

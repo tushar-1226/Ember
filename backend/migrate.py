@@ -71,6 +71,9 @@ commands = [
     "CREATE INDEX IF NOT EXISTS ix_semantic_facts_supersedes_id ON semantic_facts (supersedes_id);",
     # Durability label for recency decay (also added by database.init_db()).
     "ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS durability VARCHAR;",
+    # Validity window for transient facts (also added by database.init_db()).
+    "ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS valid_until TIMESTAMP;",
+    "ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS valid_until_hint VARCHAR;",
 ]
 
 with engine.connect() as conn:

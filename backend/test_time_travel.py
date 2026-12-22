@@ -124,6 +124,32 @@ def main_test():
               believed(datetime.utcnow()) == {"fish", "delhi", "guitar"})
 
     # ------------------------------------------------------------------
+    print("\n4b. Workflows learned later don't exist yet in the past")
+    with SessionLocal() as db:
+        for wid, created in (("wf-jan", JAN), ("wf-may", MAY), ("wf-undated", None)):
+            db.add(ProceduralWorkflow(
+                id=wid, user_id=USER, name=wid, description="", steps=[],
+                confidence=1.0, enabled=True, created_at=created, timestamp=created or JAN,
+            ))
+        db.commit()
+        # created_at defaults to now on insert, so a pre-migration row with no
+        # learned date has to be made by clearing it afterwards.
+        db.query(ProceduralWorkflow).filter(ProceduralWorkflow.id == "wf-undated").update({"created_at": None})
+        db.commit()
+
+        def excluded(ts):
+            return set(db.execute(memory_mod._excluded_fact_ids(db, USER, ts)).scalars())
+        check("a workflow learned in May is excluded in February", "wf-may" in excluded(datetime(2026, 2, 15)))
+        check("one learned in January is not", "wf-jan" not in excluded(datetime(2026, 2, 15)))
+        check("one with no learned date counts as known", "wf-undated" not in excluded(datetime(2026, 2, 15)))
+        check("the superseded fact is still excluded alongside them",
+              {"fish", "guitar", "wf-may"} <= excluded(datetime(2026, 2, 15)))
+        check("today, no workflow is excluded",
+              not {"wf-jan", "wf-may", "wf-undated"} & excluded(datetime.utcnow()))
+        check("live retrieval (no date) excludes no workflow",
+              not {"wf-jan", "wf-may", "wf-undated"} & excluded(None))
+
+    # ------------------------------------------------------------------
     print("\n5. Bad input is refused rather than guessed at")
     check("a future date is rejected",
           client.get("/memory/as-of?date=2099-01-01").status_code == 400)
