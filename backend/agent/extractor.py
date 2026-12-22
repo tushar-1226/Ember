@@ -1,14 +1,14 @@
 import os
 from typing import List
 from pydantic import BaseModel, Field
-from langchain_openai import ChatOpenAI
 from langchain_core.messages import SystemMessage, HumanMessage
-from agent.memory import MemoryStore
+from agent.memory import MemoryStore, DURABILITY_RUBRIC
 
 class SemanticExtraction(BaseModel):
     fact: str = Field(description="The extracted fact or user preference.")
     category: str = Field(description="Category of the fact (e.g., 'preference', 'personal', 'environment').")
     entity: str = Field(description="The main entity the fact is about (e.g., 'User', 'Project').")
+    durability: str = Field(description="How long the fact stays true: 'stable', 'slow' or 'transient'.", default="")
 
 class ProceduralExtraction(BaseModel):
     name: str = Field(description="Name of the workflow or process.")
@@ -38,12 +38,8 @@ async def extract_memories_background(message: str, user_id: str, thread_id: str
     *this* conversation" instead of guessing from timestamps.
     """
     try:
-        llm = ChatOpenAI(
-            model=os.getenv("NEMOTRON_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
-            api_key=os.getenv("NEMOTRON_API_KEY"),
-            base_url="https://integrate.api.nvidia.com/v1",
-            temperature=0.0
-        )
+        from agent.models import background_llm
+        llm = background_llm(temperature=0.0)
         
         system_msg = SystemMessage(
             content=(
@@ -60,8 +56,9 @@ async def extract_memories_background(message: str, user_id: str, thread_id: str
                 "anything a third party is doing. When unsure, leave it out — a missed commitment costs "
                 "nothing, an invented one is an unwanted reminder. "
                 "For due_hint, copy the user's own timing words ('Friday', 'this week', 'tomorrow'); use \"\" if they gave none. "
+                "For each semantic fact, " + DURABILITY_RUBRIC + " "
                 "Output ONLY a valid JSON object matching this schema exactly (do not wrap in markdown): "
-                '{"semantic_facts": [{"fact": "str", "category": "str", "entity": "str"}], "procedural_workflows": [{"name": "str", "description": "str", "steps": ["str"]}], "commitments": [{"description": "str", "due_hint": "str"}], "user_profile": {"preferred_language": "str", "asking_tone": "str", "user_style": "str"}}'
+                '{"semantic_facts": [{"fact": "str", "category": "str", "entity": "str", "durability": "stable|slow|transient"}], "procedural_workflows": [{"name": "str", "description": "str", "steps": ["str"]}], "commitments": [{"description": "str", "due_hint": "str"}], "user_profile": {"preferred_language": "str", "asking_tone": "str", "user_style": "str"}}'
             )
         )
         
@@ -83,7 +80,8 @@ async def extract_memories_background(message: str, user_id: str, thread_id: str
         newly_learned = []
         for fact in result.semantic_facts:
             fact_id = MemoryStore.add_semantic(
-                fact.fact, fact.category, fact.entity, user_id=user_id, session_id=thread_id
+                fact.fact, fact.category, fact.entity, user_id=user_id, session_id=thread_id,
+                durability=fact.durability,
             )
             # None means it was a duplicate we just reinforced — a fact can't
             # contradict itself, so there is nothing to review.

@@ -34,14 +34,9 @@ async def _summarize_week(facts_text: str, messages_text: str) -> Optional[str]:
     warm reflection. Returns None (not an error string) on failure so the
     caller can skip persisting a broken/empty reflection."""
     try:
-        from langchain_openai import ChatOpenAI
+        from agent.models import background_llm
 
-        llm = ChatOpenAI(
-            model=os.getenv("NEMOTRON_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
-            api_key=os.getenv("NEMOTRON_API_KEY"),
-            base_url="https://integrate.api.nvidia.com/v1",
-            temperature=0.4,
-        )
+        llm = background_llm(temperature=0.4)
         prompt = (
             "You are Ember, a warm, quiet reflection companion. Below are facts you've "
             "learned about the user this week and snippets of what they said. Write a "

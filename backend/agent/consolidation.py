@@ -127,14 +127,9 @@ async def decay_low_confidence_memories():
 async def _generate_summary(history_text: str) -> str:
     """Use a lightweight LLM to summarize a conversation segment."""
     try:
-        from langchain_openai import ChatOpenAI
+        from agent.models import background_llm
 
-        llm = ChatOpenAI(
-            model=os.getenv("NEMOTRON_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
-            api_key=os.getenv("NEMOTRON_API_KEY"),
-            base_url="https://integrate.api.nvidia.com/v1",
-            temperature=0.2,
-        )
+        llm = background_llm(temperature=0.2)
         response = await llm.ainvoke(
             f"Summarize this conversation in 1-2 sentences, focusing on key facts and decisions:\n\n{history_text}"
         )

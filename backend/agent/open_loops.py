@@ -312,14 +312,9 @@ async def detect_closure(message: str, user_id: str) -> List[str]:
         import json
 
         from langchain_core.messages import HumanMessage, SystemMessage
-        from langchain_openai import ChatOpenAI
-        from agent.models import get_model
+        from agent.models import background_llm
 
-        spec = get_model("lite")
-        llm = ChatOpenAI(
-            model=spec["model"], api_key=spec["api_key"],
-            base_url=spec["base_url"], temperature=0.0,
-        )
+        llm = background_llm(temperature=0.0)
         resp = await llm.ainvoke([
             SystemMessage(content=_CLOSURE_SYSTEM),
             HumanMessage(content=f"Things they said they would do:\n{listing}\n\nLatest message: {text}"),

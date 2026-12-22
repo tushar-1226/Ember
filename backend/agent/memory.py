@@ -8,75 +8,131 @@ from datetime import datetime
 from sqlalchemy import func
 from database import SessionLocal, SemanticFact, ProceduralWorkflow, MemoryEmbedding, DocumentChunk, redis_client, active_facts_clause, active_as_of_clause
 
-# Embedding configuration
-EMBED_API_KEY = os.getenv("NEMOTRON_API_KEY", "")
-EMBED_BASE_URL = "https://integrate.api.nvidia.com/v1"
-EMBED_MODEL = "nvidia/nemotron-3-embed-1b"  # 2048-dim — nv-embedqa-e5-v5 (1024-dim) reached NIM end-of-life 2026-08-25
+from embeddings import EMBED_MODEL, embed  # provider, model and dimension live there
 
 
 def get_embedding(text: str) -> Optional[List[float]]:
-    """Get embedding vector from NVIDIA NIM embedding API."""
-    if not text or not text.strip():
-        return None
-        
-    try:
-        headers = {
-            "Authorization": f"Bearer {EMBED_API_KEY}",
-            "Content-Type": "application/json",
-        }
-        payload = {
-            "model": EMBED_MODEL,
-            "input": [text[:1500]],  # Truncate to avoid token limits
-            "input_type": "passage",
-            "encoding_format": "float",
-        }
-        resp = requests.post(
-            f"{EMBED_BASE_URL}/embeddings",
-            headers=headers,
-            json=payload,
-            timeout=15,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        if "data" in data and len(data["data"]) > 0:
-            return data["data"][0]["embedding"]
-    except requests.exceptions.RequestException as e:
-        error_details = e.response.text if e.response is not None else str(e)
-        print(f"  Embedding API error: {e}. Details: {error_details}")
-    except Exception as e:
-        print(f"  Embedding API error: {e}")
-    return None
+    """Embed text that will be stored and searched (a memory, a document chunk)."""
+    return embed(text, "passage")
 
 
 def get_query_embedding(text: str) -> Optional[List[float]]:
-    """Get embedding vector optimized for query (retrieval) use case."""
-    if not text or not text.strip():
-        return None
-        
+    """Embed a search query."""
+    return embed(text, "query")
+
+
+# How fast a memory's recency fades depends on how long the fact stays true.
+# A manager's name or a food allergy is as true at 90 days as at 2; this
+# week's ticket is not. The extractor labels each fact with a durability when
+# it learns it (DURABILITY_RUBRIC is the instruction it gets). Facts stored
+# before that label existed fall back to their category, which is a weaker
+# signal: a one-off task is filed under "work" just like a manager's name.
+# Half-lives were set from what each label means, not tuned on the retrieval
+# eval (tuning on 47 queries would just fit the test set).
+STABLE, SLOW, FAST = None, 180.0, 14.0
+
+DURABILITIES = ("stable", "slow", "transient")
+DURABILITY_RUBRIC = (
+    "durability says how long the fact is likely to stay true without the user saying so again: "
+    "\"stable\" for facts that hold for years (identity, family, health conditions, allergies, diet, "
+    "lasting preferences, who their manager is); "
+    "\"slow\" for facts that hold for months but do change (current project, hobby, goal, routine, "
+    "tools they use); "
+    "\"transient\" for facts about the next few days or weeks (a task in progress, an upcoming "
+    "event, a trip, a deadline, what they are doing this week)."
+)
+_DURABILITY_HALF_LIFE = {"stable": STABLE, "slow": SLOW, "transient": FAST}
+
+_CATEGORY_HALF_LIFE = {
+    "personal": STABLE, "health": STABLE, "preference": STABLE, "environment": STABLE,
+    "family": STABLE, "relationship": STABLE, "identity": STABLE,
+    "work": SLOW, "hobby": SLOW, "goal": SLOW, "finance": SLOW, "learning": SLOW,
+    "opinion": SLOW, "routine": SLOW,
+    "plan": FAST, "event": FAST, "task": FAST, "schedule": FAST,
+}
+
+
+def normalize_durability(value: Optional[str]) -> Optional[str]:
+    """The extractor's label, or None when it gave something unusable."""
+    v = (value or "").strip().lower()
+    return v if v in DURABILITIES else None
+
+
+def recency_weight(category: Optional[str], days_since: float, mode: str = "durability",
+                   durability: Optional[str] = None) -> float:
+    """Recency in [0, 1] for the weighted ranker.
+
+    mode="durability": exponential decay with the half-life of the fact's
+    durability label, or of its category when it has no label.
+    mode="category": the category's half-life only, ignoring the label.
+    mode="flat": the original 1/(1 + days/14) for every memory.
+    The last two are kept so the eval can compare all three.
+    """
+    if mode == "flat":
+        return 1.0 / (1.0 + days_since / 14.0)
+    label = normalize_durability(durability) if mode == "durability" else None
+    if label:
+        half_life = _DURABILITY_HALF_LIFE[label]
+    else:
+        half_life = _CATEGORY_HALF_LIFE.get((category or "").strip().lower(), SLOW)
+    if half_life is None:
+        return 1.0
+    return 0.5 ** (days_since / half_life)
+
+
+# --- Query decomposition --------------------------------------------------
+# One embedding of "what should you keep in mind when suggesting recipes for
+# me?" lands near cooking memories, not near the diet and allergy facts the
+# answer actually depends on. Splitting the message into one short search per
+# needed fact, then fusing the result lists, reaches facts that the single
+# embedding misses. The prompt was written once, before measuring, and not
+# tuned on the eval.
+# Any NIM chat model; DECOMPOSE_API_KEY lets it use its own key (and rate
+# limit) instead of sharing NEMOTRON_API_KEY's with the chat model.
+DECOMPOSE_MODEL = os.getenv("DECOMPOSE_MODEL", "thinkingmachines/inkling-2-mini")
+DECOMPOSE_PROMPT = (
+    "You help a personal assistant search its memory of the user. Given the user's message, "
+    "list the separate facts about the user that the assistant would need to look up to answer "
+    "it well, as short search queries of 3 to 8 words, at most 4. If the message needs only one "
+    "fact, return a single query. Write the queries in English, whatever language the message is in. "
+    "Reply with ONLY a JSON array of strings."
+)
+MAX_SUBQUERIES = 4
+RRF_K = 60  # the usual reciprocal-rank-fusion constant
+
+
+def decompose_query(query: str) -> List[str]:
+    """Sub-queries for `query`, or [] if the model is unavailable or replies badly
+    (the caller then searches with the original query alone)."""
     try:
-        headers = {
-            "Authorization": f"Bearer {EMBED_API_KEY}",
-            "Content-Type": "application/json",
-        }
-        payload = {
-            "model": EMBED_MODEL,
-            "input": [text[:1500]],
-            "input_type": "query",
-            "encoding_format": "float",
-        }
         resp = requests.post(
-            f"{EMBED_BASE_URL}/embeddings",
-            headers=headers,
-            json=payload,
-            timeout=15,
+            "https://integrate.api.nvidia.com/v1/chat/completions",
+            headers={"Authorization": "Bearer " + (os.getenv("DECOMPOSE_API_KEY") or os.getenv("INKLING_API_KEY")
+                                                   or os.getenv("NEMOTRON_API_KEY", ""))},
+            json={
+                "model": DECOMPOSE_MODEL,
+                "messages": [
+                    {"role": "system", "content": DECOMPOSE_PROMPT},
+                    {"role": "user", "content": query},
+                ],
+                "temperature": 0,
+                "max_tokens": 800,
+                # Reasoning roughly doubles the latency for a task this small.
+                **({"chat_template_kwargs": {"enable_thinking": False}}
+                   if "nemotron" in DECOMPOSE_MODEL else {"reasoning_effort": "low"}),
+            },
+            timeout=float(os.getenv("DECOMPOSE_TIMEOUT", "15")),
         )
         resp.raise_for_status()
-        data = resp.json()
-        if "data" in data and len(data["data"]) > 0:
-            return data["data"][0]["embedding"]
+        text = (resp.json()["choices"][0]["message"].get("content") or "").strip()
+        text = text.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+        subs = json.loads(text)
+        if not isinstance(subs, list):
+            return []
+        return [s.strip() for s in subs if isinstance(s, str) and s.strip()][:MAX_SUBQUERIES]
     except Exception as e:
-        print(f"  Query embedding API error: {e}")
-    return None
+        print(f"  Query decomposition failed, searching with the message alone: {e}")
+        return []
 
 
 def _excluded_fact_ids(db, user_id: str, as_of: Optional[datetime] = None):
@@ -169,10 +225,11 @@ class MemoryStore:
             ]
 
     @staticmethod
-    def add_semantic(fact: str, category: str, entity: str, user_id: str, confidence: float = 1.0, session_id: Optional[str] = None) -> Optional[str]:
+    def add_semantic(fact: str, category: str, entity: str, user_id: str, confidence: float = 1.0, session_id: Optional[str] = None, durability: Optional[str] = None) -> Optional[str]:
         """Store a semantic fact. Returns the new fact's id, or None when the
         fact was a duplicate and merely reinforced an existing row — callers use
         that to tell "newly learned" from "heard again"."""
+        durability = normalize_durability(durability)
         with SessionLocal() as db:
             # Dedup: the extractor runs on every message, so the same fact
             # ("The user's name is Tushar") is re-derived constantly. If we
@@ -195,6 +252,8 @@ class MemoryStore:
                         existing.origin_session_id = session_id
                 if not existing.created_at:
                     existing.created_at = existing.timestamp
+                if durability and not existing.durability:
+                    existing.durability = durability
                 db.commit()
                 return None
 
@@ -206,6 +265,7 @@ class MemoryStore:
                 fact=fact,
                 category=category,
                 entity=entity,
+                durability=durability,
                 confidence=confidence,
                 timestamp=now,
                 session_id=session_id,
@@ -333,11 +393,45 @@ class MemoryStore:
         return results
 
     @staticmethod
-    def search_memories_weighted(query: str, user_id: str, top_k: int = 5, pool_size: int = 20) -> List[Dict[str, Any]]:
+    def search_memories_multi(
+        query: str, user_id: str, top_k: int = 5, as_of: Optional[datetime] = None,
+        decompose=None,
+    ) -> List[Dict[str, Any]]:
+        """Search with the message and with each fact it needs, then fuse.
+
+        The original message is always one of the searches, so a single-fact
+        question loses nothing; each sub-query adds its own ranked list, and
+        reciprocal rank fusion (sum of 1 / (RRF_K + rank)) merges them, which
+        favours memories that rank well in several lists without needing their
+        distances to be comparable. `decompose` is injectable for the eval.
+        """
+        subs = (decompose or decompose_query)(query)
+        searches = [query] + [s for s in subs if s.lower() != query.strip().lower()]
+        depth = max(top_k, 10)
+        fused: Dict[str, float] = {}
+        first_seen: Dict[str, Dict[str, Any]] = {}
+        for q in searches:
+            for rank, hit in enumerate(MemoryStore.search_memories(q, user_id=user_id, top_k=depth, as_of=as_of), 1):
+                key = hit["memory_id"]
+                fused[key] = fused.get(key, 0.0) + 1.0 / (RRF_K + rank)
+                first_seen.setdefault(key, hit)
+        ranked = sorted(fused, key=fused.get, reverse=True)[:top_k]
+        return [{**first_seen[k], "fused_score": round(fused[k], 5), "subqueries": searches[1:]} for k in ranked]
+
+    @staticmethod
+    def search_memories_weighted(query: str, user_id: str, top_k: int = 5, pool_size: int = 20, recency: str = "category") -> List[Dict[str, Any]]:
         """Same candidate pool as `search_memories`, but re-ranked by a
         combined signal (similarity + confidence + recency) instead of raw
         vector distance alone — the consolidation/decay-aware alternative
-        the Memory Lab compares against the naive ordering."""
+        the Memory Lab compares against the naive ordering.
+
+        recency picks the decay (see recency_weight): "category" (default)
+        uses the fact's category, "durability" the extractor's label, "flat"
+        the original single curve. Category is the default because it scored
+        best of the three on the retrieval eval (2026-12-22). Durability lost
+        because it decays a transient fact from the day it was learned, while
+        an upcoming event or ongoing recovery stays fully relevant until it ends;
+        that wants a validity window, not a decay curve."""
         query_emb = get_query_embedding(query)
         if query_emb is None:
             return []
@@ -360,11 +454,15 @@ class MemoryStore:
             for row, distance in rows:
                 confidence = 1.0
                 last_touched = None
+                category = None  # procedural workflows have neither: slow default
+                durability = None
                 if row.memory_type == "semantic":
                     source = db.query(SemanticFact).filter(SemanticFact.id == row.memory_id).first()
                     if source:
                         confidence = source.confidence if source.confidence is not None else 1.0
                         last_touched = source.last_accessed or source.timestamp
+                        category = source.category
+                        durability = source.durability
                 elif row.memory_type == "procedural":
                     source = db.query(ProceduralWorkflow).filter(ProceduralWorkflow.id == row.memory_id).first()
                     if source:
@@ -375,9 +473,9 @@ class MemoryStore:
                 # keep the similarity term in [0, 1] for a stable blend.
                 similarity = max(0.0, 1.0 - min(float(distance), 1.0))
                 days_since = max(0.0, (now - last_touched).total_seconds() / 86400.0) if last_touched else 30.0
-                recency = 1.0 / (1.0 + days_since / 14.0)
+                recency_score = recency_weight(category, days_since, recency, durability)
 
-                weighted_score = 0.6 * similarity + 0.3 * max(0.0, min(1.0, confidence)) + 0.1 * recency
+                weighted_score = 0.6 * similarity + 0.3 * max(0.0, min(1.0, confidence)) + 0.1 * recency_score
 
                 candidates.append({
                     "id": row.id,

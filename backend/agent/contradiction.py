@@ -22,7 +22,6 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_openai import ChatOpenAI
 
 from database import SessionLocal, SemanticFact
 from agent.memory import MemoryStore
@@ -51,16 +50,11 @@ _CLASSIFIER_SYSTEM = (
 
 
 def _classifier():
-    """The cheapest registered chat model — this is a one-token decision."""
-    from agent.models import get_model
+    """The background model (agent/models.py BACKGROUND_MODEL_KEY): this is a
+    one-word decision, and it used to run on "lite", which NIM retired."""
+    from agent.models import background_llm
 
-    spec = get_model("lite")
-    return ChatOpenAI(
-        model=spec["model"],
-        api_key=spec["api_key"],
-        base_url=spec["base_url"],
-        temperature=0.0,
-    )
+    return background_llm(temperature=0.0)
 
 
 async def _classify(old_fact: str, new_fact: str) -> str:

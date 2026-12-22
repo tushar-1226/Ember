@@ -36,14 +36,9 @@ commands = [
     "ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS pinned BOOLEAN DEFAULT FALSE;",
     # Provenance chips: which memories were used to answer a given chat message.
     "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS used_memory_ids JSON;",
-    # nv-embedqa-e5-v5 (1024-dim) reached NIM end-of-life 2026-08-25; its
-    # replacement (nemotron-3-embed-1b) is 2048-dim. Old vectors are already
-    # unusable without the retired model, so drop+recreate rather than try to
-    # convert them.
-    "ALTER TABLE memory_embeddings DROP COLUMN IF EXISTS embedding;",
-    "ALTER TABLE memory_embeddings ADD COLUMN embedding vector(2048);",
-    "ALTER TABLE document_chunks DROP COLUMN IF EXISTS embedding;",
-    "ALTER TABLE document_chunks ADD COLUMN embedding vector(2048);",
+    # The embedding columns' size follows the embedding model: database.init_db()
+    # resizes them when EMBED_DIM changes, and reembed.py rebuilds the vectors.
+    # (A fixed drop+add here used to wipe every vector on each run.)
     # "What Ember is noticing" sidebar: trace an extracted fact/workflow back
     # to the thread that produced it, instead of approximating via timestamps.
     "ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS session_id VARCHAR;",
@@ -74,6 +69,8 @@ commands = [
     "UPDATE semantic_facts SET revision_ack = FALSE WHERE revision_ack IS NULL;",
     "CREATE INDEX IF NOT EXISTS ix_semantic_facts_status ON semantic_facts (status);",
     "CREATE INDEX IF NOT EXISTS ix_semantic_facts_supersedes_id ON semantic_facts (supersedes_id);",
+    # Durability label for recency decay (also added by database.init_db()).
+    "ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS durability VARCHAR;",
 ]
 
 with engine.connect() as conn:

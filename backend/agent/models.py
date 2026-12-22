@@ -10,7 +10,14 @@ settings that unlock it, so selecting a model genuinely changes behavior.
 import os
 from typing import Any, Dict, List
 
-DEFAULT_MODEL_KEY = "nemotron"  # fastest + reliable — also the fallback target
+# The chat model a conversation starts on, and the first fallback. Inkling
+# since 2026-12-22: nemotron-3-ultra started answering 404 "not found for
+# account" that day, after chat (nemotron-3-super) and lite (nemotron-3-nano)
+# had already reached end of life. Set DEFAULT_MODEL_KEY in .env to move it.
+DEFAULT_MODEL_KEY = os.getenv("DEFAULT_MODEL_KEY", "inkling")
+# The model behind Ember's background jobs: memory extraction, contradiction
+# checks, consolidation, reflections, resurfacing nudges, follow-up suggestions.
+BACKGROUND_MODEL_KEY = os.getenv("BACKGROUND_MODEL_KEY", "inkling")
 _NIM_BASE_URL = "https://integrate.api.nvidia.com/v1"
 
 # Ordered — this is also the dropdown order. Each model is tuned for its strength.
@@ -69,14 +76,79 @@ _REGISTRY: Dict[str, Dict[str, Any]] = {
         "extra_body": {},
         "persona_hint": "Answer briefly and directly.",
     },
+    # Keys carried over from the rememberance project (2026-12-22). Each one
+    # has its own NIM key. All three ids are in the live catalog; inkling
+    # answered on first probe, kimi and minimax were queueing (no first byte
+    # within 90s) at the time, so they sit last in the fallback chain.
+    "inkling": {
+        "label": "Ember Inkling",
+        "ability": "Compact reasoning",
+        "description": "Small thinking model. Reasons before it answers, at low cost.",
+        "kind": "chat",
+        "env_key": "INKLING_API_KEY",
+        "env_model": "INKLING_MODEL",
+        "default_model": "thinkingmachines/inkling-2-mini",
+        "temperature": 1.0,
+        "top_p": 1.0,
+        # medium, not high: high took ~5.7 s to the first token in chat.
+        "extra_body": {"reasoning_effort": "medium"},
+        "persona_hint": "Reason carefully, then answer clearly.",
+    },
+    "kimi": {
+        "label": "Ember Kimi",
+        "ability": "Long-context agent",
+        "description": "Large multimodal model for long documents and multi-step work.",
+        "kind": "chat",
+        "env_key": "KIMI_API_KEY",
+        "env_model": "KIMI_MODEL",
+        "default_model": "moonshotai/kimi-k3.1-pro",
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "extra_body": {"reasoning_effort": "low"},
+        "persona_hint": "Use the full context you are given; be thorough but organized.",
+        "fallback": False,
+    },
+    "minimax": {
+        "label": "Ember Flash",
+        "ability": "Fast multimodal",
+        "description": "Quick multimodal model for everyday chat and images.",
+        "kind": "chat",
+        "env_key": "MINIMAX_API_KEY",
+        "env_model": "MINIMAX_MODEL",
+        "default_model": "minimaxai/minimax-m3.1-flash",
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "extra_body": {},
+        "persona_hint": "Be quick and natural.",
+        "fallback": False,
+    },
+    # Added 2026-12-22. Listed in the NIM catalog with a valid key, but NIM
+    # didn't answer within 150 s when it was added, so like kimi and minimax
+    # it can be picked from the dropdown but isn't tried automatically.
+    "glm": {
+        "label": "Ember GLM",
+        "ability": "Agentic & versatile",
+        "description": "Fast general model, good at tool use and multi-step tasks.",
+        "kind": "chat",
+        "env_key": "GLM_API_KEY",
+        "env_model": "GLM_MODEL",
+        "default_model": "z-ai/glm-5.3-flash",
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "extra_body": {},
+        "persona_hint": "Be clear and practical; plan before acting on multi-step tasks.",
+        "fallback": False,
+    },
 }
 
 
-def model_keys() -> List[str]:
-    """All registered model keys, in dropdown order — used to build a
-    fallback chain that doesn't assume any one specific model will still be
-    alive (NIM model availability has proven to shift within a day)."""
-    return list(_REGISTRY.keys())
+def model_keys(fallback_only: bool = False) -> List[str]:
+    """Registered model keys, in dropdown order. With fallback_only, just the
+    ones a failed reply may fall back to: the chain doesn't assume any one
+    model is still alive (NIM availability has shifted within a day), but a
+    model that hangs instead of failing would hold every fallback for
+    LLM_TIMEOUT, so those are marked "fallback": False and left out."""
+    return [k for k, m in _REGISTRY.items() if not fallback_only or m.get("fallback", True)]
 
 
 def list_models() -> List[Dict[str, Any]]:
@@ -91,6 +163,30 @@ def list_models() -> List[Dict[str, Any]]:
         }
         for key, m in _REGISTRY.items()
     ]
+
+
+def background_llm(temperature: float = 0.0):
+    """A ChatOpenAI for background jobs, on BACKGROUND_MODEL_KEY.
+
+    Every background job builds its model here, so a retired NIM model is one
+    .env change, not a hunt through the codebase. Reasoning models are run at
+    low effort: these are short, structured tasks, and they run on every message.
+    """
+    from langchain_openai import ChatOpenAI
+
+    spec = get_model(BACKGROUND_MODEL_KEY)
+    extra = dict(spec.get("extra_body") or {})
+    if "reasoning_effort" in extra:
+        extra["reasoning_effort"] = "low"
+    return ChatOpenAI(
+        model=spec["model"],
+        api_key=spec["api_key"],
+        base_url=spec["base_url"],
+        temperature=temperature,
+        timeout=float(os.getenv("BACKGROUND_LLM_TIMEOUT", "60")),
+        max_retries=2,
+        extra_body=extra,
+    )
 
 
 def get_model(key: str) -> Dict[str, Any]:

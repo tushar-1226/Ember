@@ -51,16 +51,17 @@ sys.path.insert(0, str(BACKEND))
 # Dataset
 # --------------------------------------------------------------------------
 
-def load_dataset():
+def load_dataset(queries_file: str = "queries.yaml"):
     corpus = yaml.safe_load((HERE / "corpus.yaml").read_text())["memories"]
-    queries = yaml.safe_load((HERE / "queries.yaml").read_text())["queries"]
+    queries = yaml.safe_load((HERE / queries_file).read_text())["queries"]
     return corpus, queries
 
 
-def dataset_hash() -> str:
+def dataset_hash(queries_file: str = "queries.yaml") -> str:
     h = hashlib.sha256()
-    for name in ("corpus.yaml", "queries.yaml"):
-        h.update((HERE / name).read_bytes())
+    for name in ("corpus.yaml", queries_file, "durability_labels.yaml"):
+        if (HERE / name).exists():
+            h.update((HERE / name).read_bytes())
     return h.hexdigest()[:12]
 
 
@@ -191,6 +192,53 @@ class EmbeddingCache:
             self.dirty = False
 
 
+class DecompositionCache:
+    """The decomposer's sub-queries per query, kept on disk like the embeddings,
+    so a rerun scores the same decompositions and costs no LLM calls. Keyed by
+    model and prompt: changing either fetches fresh ones."""
+
+    def __init__(self, path: Path, model: str, prompt: str):
+        self.path = path
+        self.salt = f"{model}|{hashlib.sha256(prompt.encode()).hexdigest()[:12]}"
+        self.data: Dict[str, List[str]] = json.loads(path.read_text()) if path.exists() else {}
+        self.fetch_ms: List[float] = []
+
+    def lookup(self, query: str) -> List[str]:
+        """Cached sub-queries only, never a fetch: what the timed loop uses."""
+        return self.data.get(hashlib.sha256(f"{self.salt}|{query}".encode()).hexdigest(), [])
+
+    def get(self, query: str, fetch: Callable[[str], List[str]], attempts: int = 5) -> List[str]:
+        key = hashlib.sha256(f"{self.salt}|{query}".encode()).hexdigest()
+        if key not in self.data:
+            subs: List[str] = []
+            for attempt in range(attempts):
+                t0 = time.perf_counter()
+                subs = fetch(query)
+                if subs:
+                    # Only a successful call's latency is the decomposer's;
+                    # a 429 that fails fast would make it look quicker.
+                    self.fetch_ms.append((time.perf_counter() - t0) * 1000)
+                    break
+                time.sleep(2 ** attempt)  # NIM rate-limits bursts (429)
+            if not subs:
+                # Don't cache a failure: it would pin "no decomposition" forever.
+                return []
+            self.data[key] = subs
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps(self.data, indent=1))
+        return self.data[key]
+
+
+def load_durability() -> Dict[str, str]:
+    """Durability labels from label_durability.py, or {} if never generated
+    (facts then fall back to their category, as unlabelled production facts do)."""
+    path = HERE / "durability_labels.yaml"
+    if not path.exists():
+        print("no durability_labels.yaml: run `python -m evals.retrieval.label_durability` to create it")
+        return {}
+    return yaml.safe_load(path.read_text())["labels"]
+
+
 def seed(corpus: List[dict], cache: EmbeddingCache, embed_passage) -> None:
     """Replace the eval user's memories with the corpus."""
     from database import SessionLocal, SemanticFact, ProceduralWorkflow, MemoryEmbedding, init_db
@@ -199,6 +247,7 @@ def seed(corpus: List[dict], cache: EmbeddingCache, embed_passage) -> None:
     now = datetime.utcnow()
     by_key = {m["key"]: m for m in corpus}
     replaces = {m["superseded_by"]: m["key"] for m in corpus if m.get("status") == "superseded"}
+    durability = load_durability()
 
     def when(m: dict) -> datetime:
         return now - timedelta(days=m["days_ago"])
@@ -217,6 +266,7 @@ def seed(corpus: List[dict], cache: EmbeddingCache, embed_passage) -> None:
                     user_id=EVAL_USER,
                     fact=m["text"],
                     category=m["category"],
+                    durability=durability.get(m["key"]),
                     entity="User",
                     confidence=m.get("confidence", 1.0),
                     timestamp=when(m),
@@ -256,7 +306,7 @@ def seed(corpus: List[dict], cache: EmbeddingCache, embed_passage) -> None:
 # Retrievers and scoring
 # --------------------------------------------------------------------------
 
-def build_retrievers() -> Dict[str, Callable[[str, int], List[dict]]]:
+def build_retrievers(decompose: Callable[[str], List[str]]) -> Dict[str, Callable[[str, int], List[dict]]]:
     """Every retriever under test. Each takes (query, n) and returns ranked results
     carrying `memory_id`. A new retrieval strategy is one more entry here."""
     from agent.memory import MemoryStore
@@ -264,9 +314,24 @@ def build_retrievers() -> Dict[str, Callable[[str, int], List[dict]]]:
     return {
         # What the agent uses today: pgvector cosine distance alone.
         "vector": lambda q, n: MemoryStore.search_memories(q, user_id=EVAL_USER, top_k=n),
-        # Similarity blended with confidence and recency over a 20-result pool.
+        # Similarity blended with confidence and recency over a 20-result pool;
+        # recency fades by the half-life of the fact's category.
         "weighted": lambda q, n: MemoryStore.search_memories_weighted(
             q, user_id=EVAL_USER, top_k=n, pool_size=max(20, n)
+        ),
+        # The same blend, with the half-life taken from the extractor's
+        # durability label (durability_labels.yaml) instead.
+        "weighted-durability": lambda q, n: MemoryStore.search_memories_weighted(
+            q, user_id=EVAL_USER, top_k=n, pool_size=max(20, n), recency="durability"
+        ),
+        # The same blend with the original single recency curve, 1/(1 + days/14).
+        "weighted-flat": lambda q, n: MemoryStore.search_memories_weighted(
+            q, user_id=EVAL_USER, top_k=n, pool_size=max(20, n), recency="flat"
+        ),
+        # The message plus one vector search per fact it needs (LLM-decomposed),
+        # fused by reciprocal rank. Decompositions come from the on-disk cache.
+        "decomposed": lambda q, n: MemoryStore.search_memories_multi(
+            q, user_id=EVAL_USER, top_k=n, decompose=decompose
         ),
     }
 
@@ -354,14 +419,16 @@ def main() -> int:
     parser.add_argument("-r", "--retriever", action="append", help="retriever to run (repeatable); default: all")
     parser.add_argument("--misses", action="store_true", help="list the queries each retriever got wrong")
     parser.add_argument("--check", action="store_true", help="validate corpus.yaml and queries.yaml, then exit")
+    parser.add_argument("--queries", default="queries.yaml",
+                        help="query file in evals/retrieval/ (queries_heldout.yaml is the held-out multi-fact set)")
     args = parser.parse_args()
 
-    corpus, queries = load_dataset()
+    corpus, queries = load_dataset(args.queries)
     errors = validate(corpus, queries)
     if errors:
         print("Dataset problems:", *errors, sep="\n  ")
         return 1
-    print(f"dataset {dataset_hash()}: {len(corpus)} memories, {len(queries)} queries")
+    print(f"dataset {dataset_hash(args.queries)}: {len(corpus)} memories, {len(queries)} queries ({args.queries})")
     if args.check:
         return 0
 
@@ -380,11 +447,25 @@ def main() -> int:
     for q in queries:
         cache.get("query", q["query"], embed_query)
     cache.save()
+    # Decompose every query up front (cached), and embed the sub-queries, so the
+    # timed loop below measures retrieval only, as it does for the others.
+    dcache = DecompositionCache(OUT_DIR / "decomposition-cache.json", memory.DECOMPOSE_MODEL, memory.DECOMPOSE_PROMPT)
+    retrievers = build_retrievers(dcache.lookup)
+    chosen = args.retriever or list(retrievers)
+    if "decomposed" in chosen:
+        for q in queries:
+            for sub in dcache.get(q["query"], memory.decompose_query):
+                cache.get("query", sub, embed_query)
+        cache.save()
+        failed = [q["id"] for q in queries if not dcache.lookup(q["query"])]
+        if failed:
+            print(f"decomposition failed for {len(failed)} queries ({', '.join(failed)}); they ran undecomposed")
+        if dcache.fetch_ms:
+            print(f"decomposed {len(dcache.fetch_ms)} new queries with {memory.DECOMPOSE_MODEL}, "
+                  f"median {statistics.median(dcache.fetch_ms):.0f} ms, p95 {percentile(dcache.fetch_ms, 95):.0f} ms each")
     if cache.fetch_ms:
         print(f"fetched {len(cache.fetch_ms)} new embeddings, median {statistics.median(cache.fetch_ms):.0f} ms each")
 
-    retrievers = build_retrievers()
-    chosen = args.retriever or list(retrievers)
     unknown = [r for r in chosen if r not in retrievers]
     if unknown:
         print(f"unknown retriever(s): {', '.join(unknown)}; available: {', '.join(retrievers)}")
@@ -419,7 +500,9 @@ def main() -> int:
     out = OUT_DIR / "retrieval" / f"{stamp}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({
-        "dataset": dataset_hash(),
+        "dataset": dataset_hash(args.queries),
+        "queries_file": args.queries,
+        "decompositions": {q["id"]: dcache.lookup(q["query"]) for q in queries} if "decomposed" in chosen else {},
         "embedding_model": memory.EMBED_MODEL,
         "k": K,
         "depth": DEPTH,

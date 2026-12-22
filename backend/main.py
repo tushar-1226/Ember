@@ -561,15 +561,10 @@ async def get_chat_suggestions(thread_id: str, user_id: str = Depends(get_curren
     prompt = f"Based on this chat history, suggest 3 short, insightful follow-up questions the user could ask. Never use emojis. Return ONLY a valid JSON array of 3 strings. Example: [\"Question 1?\", \"Question 2?\", \"Question 3?\"]\n\nHistory:\n{history}"
     
     try:
-        from langchain_openai import ChatOpenAI
+        from agent.models import background_llm
         import json
         import re
-        llm = ChatOpenAI(
-            model=os.getenv("NEMOTRON_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
-            api_key=os.getenv("NEMOTRON_API_KEY"),
-            base_url="https://integrate.api.nvidia.com/v1",
-            temperature=0.3
-        )
+        llm = background_llm(temperature=0.3)
         resp = llm.invoke(prompt)
         match = re.search(r'\[.*\]', resp.content, re.DOTALL)
         if match:

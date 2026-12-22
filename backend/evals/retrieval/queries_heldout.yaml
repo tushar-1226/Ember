@@ -1,0 +1,57 @@
+# Held-out retrieval queries: all multi-memory. Written from corpus.yaml and
+# queries.yaml only, without looking at the retriever or its scores, so they
+# can be used to check that tuning on queries.yaml didn't overfit.
+# Same fields as queries.yaml.
+
+queries:
+  - id: h01
+    query: "Book me flights to my college buddy's wedding next month, and pick a seat I'd like."
+    relevant: [friend-kabir-wedding, pref-window-seat]
+    kind: multi
+  - id: h02
+    query: "I'm flying to Tokyo next spring. Is my passport going to be a problem?"
+    relevant: [travel-plan, travel-passport]
+    forbidden: [travel-plan-old]
+    kind: multi
+  - id: h03
+    query: "Walk me through what a normal Wednesday looks like for me."
+    relevant: [health-gym, work-interviews, work-standup]
+    forbidden: [gym-old]
+    kind: multi
+  - id: h04
+    query: "What do I have to get done by Thursday, both at work and around the flat?"
+    relevant: [work-q3-deck, misc-plants]
+    kind: multi
+  - id: h05
+    query: "har mahine mere account se kaun kaun se bade payments katte hain, aur kis date ko?"
+    relevant: [home-rent, fin-sip, fin-credit-card]
+    kind: multi
+  - id: h06
+    query: "I want to get the dog's jabs done on a day I'm not going into the office. Where's the clinic and which days could I go?"
+    relevant: [pet-vet, home-wfh]
+    kind: multi
+  - id: h07
+    query: "Put together a leg-day routine for my race training that won't wreck my bad leg."
+    relevant: [health-run-goal, health-knee]
+    kind: multi
+  - id: h08
+    query: "How do I build a stronger case for leveling up at the next review, and what will the company pay for to help me get there?"
+    relevant: [work-promotion, work-learning-budget]
+    kind: multi
+  - id: h09
+    query: "behen ke birthday pe gift courier karna hai, kis date tak aur kis shehar mein pahunchna chahiye?"
+    relevant: [fam-sister, fam-sister-birthday]
+    kind: multi
+  - id: h10
+    query: "Pink City jaa raha hoon next week, wahan apne logon mein se kaun kaun hai milne ke liye?"
+    relevant: [fam-mother, fam-cousin-samir]
+    kind: multi
+  - id: h11
+    query: "A friend wants to hang out this Saturday. What regular stuff do I usually have going on at weekends?"
+    relevant: [hobby-climbing, misc-volunteer]
+    kind: multi
+  - id: h12
+    query: "Help me plan a dinner out for our anniversary with my partner, somewhere that works for both of us food-wise."
+    relevant: [partner-anniversary, partner-food, health-vegetarian]
+    forbidden: [diet-old]
+    kind: multi

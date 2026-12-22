@@ -5,6 +5,8 @@ from sqlalchemy.orm import sessionmaker, declarative_base
 from datetime import datetime
 from pgvector.sqlalchemy import Vector
 
+from embeddings import EMBED_DIM
+
 # URLs
 POSTGRES_URL = os.environ["POSTGRES_URL"]
 REDIS_URL = os.environ["REDIS_URL"]
@@ -56,6 +58,10 @@ class SemanticFact(Base):
     # False until the user confirms which version is true (the garden's
     # "this changed" review). Only unacknowledged revisions are surfaced.
     revision_ack = Column(Boolean, default=False)
+    # How long the fact is likely to stay true: stable / slow / transient, as
+    # labelled by the extractor (agent/memory.py DURABILITY_RUBRIC). Drives
+    # recency decay in weighted retrieval. NULL for facts stored before it.
+    durability = Column(String, nullable=True)
 
 class ProceduralWorkflow(Base):
     __tablename__ = "procedural_workflows"
@@ -147,7 +153,7 @@ class MemoryEmbedding(Base):
     memory_type = Column(String, index=True)  # "semantic" or "procedural"
     memory_id = Column(String, index=True)     # FK to semantic_facts or procedural_workflows
     content = Column(Text)                     # The text that was embedded
-    embedding = Column(Vector(2048))           # nvidia/nemotron-3-embed-1b dimension
+    embedding = Column(Vector(EMBED_DIM))      # sized by embeddings.py
     created_at = Column(DateTime, default=datetime.utcnow)
 
 class DocumentChunk(Base):
@@ -159,7 +165,7 @@ class DocumentChunk(Base):
     session_id = Column(String, index=True)
     chunk_index = Column(Integer)
     text = Column(Text)
-    embedding = Column(Vector(2048))           # nvidia/nemotron-3-embed-1b dimension
+    embedding = Column(Vector(EMBED_DIM))      # sized by embeddings.py
     created_at = Column(DateTime, default=datetime.utcnow)
 
 class Resurfacing(Base):
@@ -321,6 +327,40 @@ def init_db():
     with engine.begin() as conn:
         conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
     Base.metadata.create_all(bind=engine)
+    _add_new_columns()
+    _match_embedding_dim()
+
+
+def _add_new_columns():
+    """Columns added after their table existed; create_all() won't add them."""
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS durability VARCHAR"))
+
+
+# Tables holding a vector column sized by EMBED_DIM.
+_VECTOR_TABLES = ("memory_embeddings", "document_chunks")
+
+
+def _match_embedding_dim():
+    """Resize the vector columns when the embedding model's dimension changed.
+
+    create_all() never alters an existing column, so after a model switch the
+    old size would make every insert fail. Vectors from another model can't be
+    compared with the new model's anyway, so the column is dropped and
+    recreated empty; `python reembed.py` rebuilds it from the stored text.
+    """
+    with engine.begin() as conn:
+        for table in _VECTOR_TABLES:
+            current = conn.execute(text(
+                "SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a "
+                "WHERE a.attrelid = to_regclass(:t) AND a.attname = 'embedding' AND NOT a.attisdropped"
+            ), {"t": table}).scalar()
+            wanted = f"vector({EMBED_DIM})"
+            if current == wanted:
+                continue
+            conn.execute(text(f"ALTER TABLE {table} DROP COLUMN IF EXISTS embedding"))
+            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN embedding {wanted}"))
+            print(f"[init_db] {table}.embedding: {current or 'missing'} -> {wanted}; run `python reembed.py` to rebuild vectors")
 
 def get_db():
     db = SessionLocal()

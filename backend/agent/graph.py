@@ -310,7 +310,7 @@ def call_model(state: State, config: RunnableConfig):
         last_error = e
         response = None
         tried = [model_key]
-        candidates = [k for k in model_keys() if k != model_key]
+        candidates = [k for k in model_keys(fallback_only=True) if k != model_key]
         # Try the configured default first (usually the most reliable), then
         # whatever's left, so behavior stays predictable in the common case.
         candidates.sort(key=lambda k: k != DEFAULT_MODEL_KEY)

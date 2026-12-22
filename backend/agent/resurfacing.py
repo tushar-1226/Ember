@@ -241,15 +241,10 @@ async def _craft_message(fact: str, category: Optional[str], now: datetime, cont
     """Turn the winning memory into a warm, well-timed nudge (LLM, with fallback)."""
     fallback = f'A while back you mentioned this: "{fact}". Want to sit with it for a moment?'
     try:
-        from langchain_openai import ChatOpenAI
         from langchain_core.messages import SystemMessage, HumanMessage
+        from agent.models import background_llm
 
-        llm = ChatOpenAI(
-            model=os.getenv("NEMOTRON_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
-            api_key=os.getenv("NEMOTRON_API_KEY"),
-            base_url="https://integrate.api.nvidia.com/v1",
-            temperature=0.6,
-        )
+        llm = background_llm(temperature=0.6)
         sys = SystemMessage(content=(
             "You are Ember, a warm, quiet reflection companion. Write ONE short message "
             "(max 45 words) that gently resurfaces a memory the user shared, at a fitting "
@@ -280,15 +275,10 @@ async def _craft_loop_message(description: str, due_hint: Optional[str], overdue
     )
     fallback += " — still on the list?"
     try:
-        from langchain_openai import ChatOpenAI
         from langchain_core.messages import SystemMessage, HumanMessage
+        from agent.models import background_llm
 
-        llm = ChatOpenAI(
-            model=os.getenv("NEMOTRON_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
-            api_key=os.getenv("NEMOTRON_API_KEY"),
-            base_url="https://integrate.api.nvidia.com/v1",
-            temperature=0.4,
-        )
+        llm = background_llm(temperature=0.4)
         sys = SystemMessage(content=(
             "You are Ember. The user told you about something they meant to do. Write ONE short "
             "message (max 30 words) checking in on it. Be plain and matter-of-fact — this is a "
