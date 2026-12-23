@@ -85,7 +85,7 @@ def main_test():
     # ------------------------------------------------------------------
     print("\n2. A key is a credential everywhere a JWT is")
     check("verify_token accepts an API key", verify_token(key) == USER)
-    jwt_token = jwt.encode({"sub": USER}, os.environ["AUTH_SECRET"], algorithm="HS256")
+    jwt_token = jwt.encode({"sub": USER, "exp": int(time.time()) + 3600}, os.environ["AUTH_SECRET"], algorithm="HS256")
     check("and still accepts a browser JWT", verify_token(jwt_token) == USER)
 
     from fastapi import HTTPException

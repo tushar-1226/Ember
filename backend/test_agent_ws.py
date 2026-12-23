@@ -50,7 +50,8 @@ def install_db():
 
 
 def token(user_id=USER):
-    return jwt.encode({"sub": user_id}, os.environ["AUTH_SECRET"], algorithm="HS256")
+    # Shaped like the frontend's session token, which always carries an expiry.
+    return jwt.encode({"sub": user_id, "exp": int(time.time()) + 3600}, os.environ["AUTH_SECRET"], algorithm="HS256")
 
 
 def handshake(ws, protocol=client_tools.PROTOCOL_VERSION):

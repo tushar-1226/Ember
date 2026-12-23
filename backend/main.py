@@ -2173,22 +2173,16 @@ async def get_notion_dashboard(user_id: str = Depends(get_current_user)):
                 "recent_pages": pages
             }
 
-@app.get("/auth/spotify/login")
-async def spotify_login(token: str):
-    """Kicks off the Spotify OAuth redirect. This is a top-level browser navigation
-    (not a fetch), so it can't carry an Authorization header — the frontend passes
-    the session's backend JWT as a query param instead, and we re-sign it through
-    as `state` so the callback can verify it and recover the user_id from it
-    (rather than trusting a raw, spoofable user id)."""
-    import urllib.parse
-    import jwt as pyjwt
-    from fastapi.responses import RedirectResponse
-    from agent.auth import get_auth_secret
+@app.post("/auth/spotify/start")
+async def spotify_start(user_id: str = Depends(get_current_user)):
+    """Where to send the browser to connect Spotify.
 
-    try:
-        pyjwt.decode(token, get_auth_secret(), algorithms=["HS256"], options={"verify_aud": False})
-    except pyjwt.PyJWTError:
-        raise HTTPException(status_code=401, detail="Invalid session.")
+    Called with the normal Authorization header, so the session token never
+    goes into a URL. The OAuth `state` is a separate token that lasts ten
+    minutes and only works for this callback: Spotify, browser history and
+    access logs all see the state, so it mustn't be worth anything else."""
+    import urllib.parse
+    from agent.auth import mint_purpose_token
 
     client_id = os.getenv("SPOTIFY_CLIENT_ID")
     backend_url = os.getenv("BACKEND_URL", "http://localhost:8080")
@@ -2202,20 +2196,19 @@ async def spotify_login(token: str):
         "client_id": client_id,
         "scope": scope,
         "redirect_uri": redirect_uri,
-        "state": token,
+        "state": mint_purpose_token(user_id, "spotify_oauth", minutes=10),
     })
-    return RedirectResponse(f"https://accounts.spotify.com/authorize?{query}")
+    return {"url": f"https://accounts.spotify.com/authorize?{query}"}
 
 @app.get("/auth/spotify/callback")
 async def spotify_callback(code: str, state: str):
     import base64, httpx
     import jwt as pyjwt
     from fastapi.responses import RedirectResponse
-    from agent.auth import get_auth_secret
+    from agent.auth import verify_purpose_token
 
     try:
-        claims = pyjwt.decode(state, get_auth_secret(), algorithms=["HS256"], options={"verify_aud": False})
-        user_id = claims["sub"]
+        user_id = verify_purpose_token(state, "spotify_oauth")
     except pyjwt.PyJWTError:
         raise HTTPException(status_code=401, detail="Invalid or expired session.")
 

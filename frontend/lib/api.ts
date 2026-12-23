@@ -444,6 +444,11 @@ export type LoopUpdate = { description?: string; due_at?: string; clear_due?: bo
 export const updateLoop = (id: string, update: LoopUpdate) =>
   sendLoop(`/loops/${encodeURIComponent(id)}`, "PATCH", update);
 
+/** The Spotify consent URL. Asked for with the normal auth header, so the
+ * session token never goes into a URL; the OAuth state is a separate
+ * ten-minute token minted by the backend. */
+export const startSpotifyConnect = () => sendJSON<{ url: string }>("/auth/spotify/start", "POST");
+
 // ---------------------------------------------------------------------------
 // Daily brief  (task: what is worth a look today, in one call)
 // ---------------------------------------------------------------------------

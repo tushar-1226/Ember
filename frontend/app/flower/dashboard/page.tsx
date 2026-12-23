@@ -11,7 +11,7 @@ import {
   getFlowerSettings,
   updateFlowerSettings,
   clearAmbientFeed,
-  API_BASE,
+  startSpotifyConnect,
   FlowerConnection,
   FlowerEvent,
 } from "@/lib/api";
@@ -297,16 +297,14 @@ export default function FlowerDashboardPage() {
 
   const handleConnect = async (provider: string) => {
     if (provider.toLowerCase() === "spotify") {
-      // Top-level navigation can't carry an Authorization header, so the
-      // session token rides along as a query param instead.
-      const { getSession } = await import("next-auth/react");
-      const session = await getSession();
-      const token = (session as any)?.backendToken;
-      if (!token) {
-        console.error("No session token available for Spotify connect.");
-        return;
+      // Ask the backend for the consent URL (an authenticated call) rather
+      // than navigating with the session token in the query string.
+      try {
+        const { url } = await startSpotifyConnect();
+        window.location.href = url;
+      } catch (e) {
+        console.error("Couldn't start Spotify connect.", e);
       }
-      window.location.href = `${API_BASE}/auth/spotify/login?token=${encodeURIComponent(token)}`;
       return;
     }
     

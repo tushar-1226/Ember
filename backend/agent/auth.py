@@ -1,5 +1,7 @@
 import jwt
 import os
+import secrets
+from datetime import datetime, timedelta, timezone
 import bcrypt
 from fastapi import HTTPException, Security
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -45,22 +47,50 @@ def verify_token(token: str) -> str:
             raise HTTPException(status_code=401, detail="Authentication failed.")
         return user_id
 
-    secret = get_auth_secret()
     try:
-        data = jwt.decode(
-            token,
-            secret,
-            algorithms=["HS256"],
-            options={"verify_aud": False}
-        )
+        data = decode_jwt(token)
     except jwt.PyJWTError as e:
         print(f"JWT Verification failed: {e}")
         raise HTTPException(status_code=401, detail="Authentication failed.")
-
-    user_id = data.get("sub")
-    if not user_id:
+    # A purpose-made token (an OAuth state, say) travels through URLs and
+    # third parties; it must never work as a session.
+    if data.get("typ") is not None:
         raise HTTPException(status_code=401, detail="Authentication failed.")
-    return user_id
+    return data["sub"]
+
+
+def decode_jwt(token: str) -> dict:
+    """Verify an HS256 token signed with AUTH_SECRET. It must carry an expiry
+    and a subject: a token without `exp` would be valid forever, so one that
+    ever leaked (one sat in this repo for months) could never be retired
+    short of rotating the secret."""
+    return jwt.decode(
+        token,
+        get_auth_secret(),
+        algorithms=["HS256"],
+        options={"verify_aud": False, "require": ["exp", "sub"]},
+        leeway=30,
+    )
+
+
+def mint_purpose_token(user_id: str, purpose: str, minutes: int = 10) -> str:
+    """A short-lived token for one job, such as an OAuth `state`. Its `typ`
+    claim keeps it from being accepted as a session (see verify_token)."""
+    now = datetime.now(timezone.utc)
+    return jwt.encode(
+        {"sub": user_id, "typ": purpose, "iat": now, "exp": now + timedelta(minutes=minutes),
+         "nonce": secrets.token_urlsafe(12)},
+        get_auth_secret(),
+        algorithm="HS256",
+    )
+
+
+def verify_purpose_token(token: str, purpose: str) -> str:
+    """The user id in a purpose token, if it's valid and for this purpose."""
+    data = decode_jwt(token)
+    if data.get("typ") != purpose:
+        raise jwt.InvalidTokenError("wrong token purpose")
+    return data["sub"]
 
 
 def get_current_user(credentials: HTTPAuthorizationCredentials = Security(security)):

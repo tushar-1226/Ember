@@ -46,3 +46,7 @@ devenv.local.nix
 
 # nix develop state: database, venv, logs, pids
 .dev/
+
+# Tokens and credentials pasted into files for debugging never belong in git.
+token.txt
+*.token
