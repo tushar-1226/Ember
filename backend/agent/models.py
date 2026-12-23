@@ -100,6 +100,52 @@ _REGISTRY: Dict[str, Dict[str, Any]] = {
         "extra_body": {"reasoning_effort": "medium"},
         "persona_hint": "Reason carefully, then answer clearly.",
     },
+    # Added 2026-12-24, after NIM's kimi, minimax and glm had sat silent for two
+    # days. Measured that day: first byte in 0.65 s, tool calls work, and the
+    # free tier's response headers say 100 requests a day and 8,000 tokens a
+    # minute per model. So it is the first fallback after the default, and not
+    # a background model: extraction runs on every message and would spend the
+    # day's quota by lunchtime. Health checks list models instead of chatting.
+    "groq": {
+        "label": "Ember Groq",
+        "ability": "Very fast",
+        "description": "OpenAI's open gpt-oss 120B on Groq. Answers in about a second; the free tier allows roughly 100 replies a day.",
+        "kind": "chat",
+        "provider": "Groq",
+        "env_key": "GROQ_API_KEY",
+        "env_model": "GROQ_MODEL",
+        "default_model": "openai/gpt-oss-120b",
+        "base_url": "https://api.groq.com/openai/v1",
+        "temperature": 0.7,
+        "top_p": 1.0,
+        "extra_body": {"reasoning_effort": "medium"},
+        "persona_hint": "Be clear and direct.",
+        "fallback_priority": 10,
+        "health_probe": "list",
+    },
+    # Added 2026-12-24. gemini-2.5-flash answered (first byte 3.6-7.6 s); the
+    # newer flash models were overloaded (503) or silent that day. Google's
+    # free tier may use prompts to improve its products, so Gemini is never
+    # used as an automatic fallback: it only sees a message the user chose to
+    # send to it, and the Privacy Center says so.
+    "gemini": {
+        "label": "Ember Gemini",
+        "ability": "Google Flash",
+        "description": "Google's Gemini 2.5 Flash. On Google's free tier, chats may be used to improve Google's products.",
+        "kind": "chat",
+        "provider": "Google",
+        "env_key": "GEMINI_API_KEY",
+        "env_model": "GEMINI_MODEL",
+        "default_model": "gemini-2.5-flash",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "extra_body": {"reasoning_effort": "low"},
+        "persona_hint": "Be clear and helpful.",
+        "fallback": False,
+        "health_probe": "list",
+        "data_note": "Google's free tier may use prompts to improve Google's products.",
+    },
     "kimi": {
         "label": "Ember Kimi",
         "ability": "Long-context agent",
@@ -148,16 +194,27 @@ _REGISTRY: Dict[str, Dict[str, Any]] = {
 }
 
 
+def _offered(m: Dict[str, Any]) -> bool:
+    """Not retired, and runnable: a model on its own provider (not NIM) needs
+    its own key, since the NIM key would only be refused there."""
+    if m.get("retired"):
+        return False
+    return bool(os.getenv(m["env_key"])) if m.get("base_url") else True
+
+
 def model_keys(fallback_only: bool = False) -> List[str]:
-    """Registered model keys, in dropdown order. With fallback_only, just the
-    ones a failed reply may fall back to: the chain doesn't assume any one
-    model is still alive (NIM availability has shifted within a day), but a
-    model that hangs instead of failing would hold every fallback for
-    LLM_TIMEOUT, so those are marked "fallback": False and left out."""
-    return [
+    """Offered model keys, in dropdown order. With fallback_only, just the
+    ones a failed reply may fall back to, best first: the chain doesn't assume
+    any one model is still alive (NIM availability has shifted within a day),
+    but a model that hangs instead of failing, or one whose provider may keep
+    the user's data, is marked "fallback": False and left out."""
+    keys = [
         k for k, m in _REGISTRY.items()
-        if not m.get("retired") and (not fallback_only or m.get("fallback", True))
+        if _offered(m) and (not fallback_only or m.get("fallback", True))
     ]
+    if fallback_only:
+        keys.sort(key=lambda k: _REGISTRY[k].get("fallback_priority", 50))
+    return keys
 
 
 def list_models() -> List[Dict[str, Any]]:
@@ -176,9 +233,10 @@ def list_models() -> List[Dict[str, Any]]:
             "kind": m["kind"],
             "default": key == DEFAULT_MODEL_KEY,
             "available": status(key),
+            "provider": m.get("provider", "NVIDIA NIM"),
         }
         for key, m in _REGISTRY.items()
-        if not m.get("retired")
+        if _offered(m)
     ]
 
 
@@ -210,14 +268,17 @@ def get_model(key: str) -> Dict[str, Any]:
     """Resolve a model key to a runnable config (model id + key from the env)."""
     # An unknown or retired key (say, a choice saved in the browser before the
     # model was retired) runs on the default instead of failing.
-    if key not in _REGISTRY or _REGISTRY[key].get("retired"):
+    if key not in _REGISTRY or not _offered(_REGISTRY[key]):
         key = DEFAULT_MODEL_KEY
     m = _REGISTRY[key]
     return {
         "key": key,
         "model": os.getenv(m["env_model"], m["default_model"]),
-        "api_key": os.getenv(m["env_key"]) or os.getenv("NEMOTRON_API_KEY"),
-        "base_url": _NIM_BASE_URL,
+        # NIM models may share the Nemotron key; other providers need their own.
+        "api_key": os.getenv(m["env_key"]) or ("" if m.get("base_url") else os.getenv("NEMOTRON_API_KEY")),
+        "base_url": m.get("base_url", _NIM_BASE_URL),
+        "provider": m.get("provider", "NVIDIA NIM"),
+        "health_probe": m.get("health_probe", "chat"),
         "temperature": m["temperature"],
         "top_p": m["top_p"],
         "extra_body": m["extra_body"],

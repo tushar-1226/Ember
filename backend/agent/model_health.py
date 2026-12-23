@@ -12,6 +12,12 @@ streamed probe, timed to its first byte, and the result is cached:
   - the chat skips straight to a fallback for a model known to be down,
     rather than waiting out the timeout to rediscover it.
 
+Models on a free tier with a small daily quota (Groq allows 100 requests a
+day per model) are checked by listing the provider's models instead, which
+costs nothing; a chat probe every ten minutes would spend the day's quota on
+its own. A hang or a spent quota on those still shows up: the chat records
+it when a real call times out or is rate-limited.
+
 Results are kept MODEL_HEALTH_TTL seconds (failures half as long, so a model
 that recovers comes back sooner). A refresh runs at startup and whenever
 /models finds the results stale; it never blocks a request. A chat call that
@@ -54,12 +60,38 @@ def record(key: str, ok: bool, first_byte_s: Optional[float] = None, error: Opti
     _status[key] = {"ok": ok, "first_byte_s": first_byte_s, "checked_at": time.time(), "error": error}
 
 
+async def _probe_listing(key: str, spec: Dict[str, Any]) -> None:
+    """Up if the provider answers its model list and still offers this model."""
+    import httpx
+
+    started = time.monotonic()
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(PROBE_TIMEOUT, connect=10.0)) as client:
+            r = await client.get(
+                spec["base_url"].rstrip("/") + "/models",
+                headers={"Authorization": f"Bearer {spec['api_key']}"},
+            )
+        if r.status_code != 200:
+            record(key, False, error=f"models list returned {r.status_code}")
+            return
+        ids = {str(m.get("id", "")).removeprefix("models/") for m in r.json().get("data", [])}
+        if spec["model"].removeprefix("models/") in ids:
+            record(key, True, round(time.monotonic() - started, 2))
+        else:
+            record(key, False, error=f"{spec['model']} is no longer offered")
+    except Exception as e:
+        record(key, False, error=f"{type(e).__name__}: {str(e)[:120]}")
+
+
 async def _probe(key: str) -> None:
     from openai import AsyncOpenAI
     import httpx
     from agent.models import get_model
 
     spec = get_model(key)
+    if spec.get("health_probe") == "list":
+        await _probe_listing(key, spec)
+        return
     client = AsyncOpenAI(
         api_key=spec["api_key"], base_url=spec["base_url"], max_retries=0,
         timeout=httpx.Timeout(PROBE_TIMEOUT, connect=10.0),

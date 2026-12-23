@@ -46,6 +46,8 @@ class FakeLLM:
             raise httpx.ReadTimeout("The read operation timed out")
         if self.model == "broken-model":
             raise RuntimeError("410 Gone")
+        if self.model == "spent-model":
+            raise RuntimeError("Error code: 429 - rate limit reached for requests per day")
         return AIMessage(content=f"hello from {self.model}")
 
 
@@ -113,6 +115,54 @@ def run():
     check("down models say so", listed["glm"]["available"] is False)
     check("unchecked ones are unknown, not down", listed["nemotron"]["available"] in (None, True))
     check("retired models stay hidden", "chat" not in listed and "lite" not in listed)
+
+    print("\n8. Other providers")
+    import asyncio
+    os.environ.pop("GEMINI_API_KEY", None)
+    os.environ["GROQ_API_KEY"] = "test-groq-key"
+    models.get_model = real_get
+    keys = models.model_keys()
+    chain = models.model_keys(fallback_only=True)
+    check("a provider with a key is offered", "groq" in keys)
+    check("one without a key is hidden", "gemini" not in keys)
+    check("and a saved choice of it runs on the default", models.get_model("gemini")["key"] == models.DEFAULT_MODEL_KEY)
+    spec = models.get_model("groq")
+    check("Groq runs on Groq, with its own key", spec["base_url"].startswith("https://api.groq.com") and spec["api_key"] == "test-groq-key")
+    check("Groq is the first fallback after the default",
+          [k for k in chain if k != models.DEFAULT_MODEL_KEY][0] == "groq")
+    os.environ["GEMINI_API_KEY"] = "test-gemini-key"
+    check("Gemini is offered once it has a key", "gemini" in models.model_keys())
+    check("but never as an automatic fallback", "gemini" not in models.model_keys(fallback_only=True))
+    check("the dropdown names each provider",
+          {m["key"]: m["provider"] for m in models.list_models()}.get("groq") == "Groq")
+
+    # Free-tier models are checked by listing, which spends no quota.
+    real_client = httpx.AsyncClient
+    seen = []
+    def handler(request):
+        seen.append(str(request.url))
+        return httpx.Response(200, json={"data": [{"id": "openai/gpt-oss-120b"}, {"id": "models/gemini-2.5-flash"}]})
+    httpx.AsyncClient = lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw)
+    health._status.clear()
+    asyncio.run(health._probe("groq"))
+    asyncio.run(health._probe("gemini"))
+    check("listing finds the model, with or without a models/ prefix", health.status("groq") is True and health.status("gemini") is True)
+    check("and no chat request is made", all(u.endswith("/models") for u in seen))
+    os.environ["GROQ_MODEL"] = "openai/retired-model"
+    asyncio.run(health._probe("groq"))
+    check("a model the provider stopped offering is down", health.status("groq") is False)
+    os.environ.pop("GROQ_MODEL")
+    httpx.AsyncClient = real_client
+
+    print("\n9. A spent quota")
+    models.get_model = lambda key: {**real_get(key), "model": "spent-model"} if real_get(key)["key"] == "groq" else fake_get(key)
+    health._status.clear()
+    reply = turn("groq")
+    check("falls back", reply.response_metadata.get("model_fallback", {}).get("requested") == "groq")
+    check("and is skipped until the next check", health.is_down("groq"))
+    calls.clear()
+    turn("groq")
+    check("so the next turn doesn't spend a request on it", "spent-model" not in calls)
 
     print()
     if FAILURES:

@@ -683,6 +683,8 @@ export type ModelInfo = {
   default?: boolean;
   /** Last health check: false when the model isn't answering, null if unchecked. */
   available?: boolean | null;
+  /** Who runs it, e.g. "NVIDIA NIM", "Groq", "Google". */
+  provider?: string;
 };
 
 /** The models Ember can use, with each one's special ability (source of truth). */

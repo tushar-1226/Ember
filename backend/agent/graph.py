@@ -319,6 +319,9 @@ def call_model(state: State, config: RunnableConfig):
     except Exception as e:
         if "timed out" in str(e).lower() or "timeout" in type(e).__name__.lower():
             model_health.record(model_key, False, error=f"chat timed out: {str(e)[:80]}")
+        elif "429" in str(e) or "ratelimit" in type(e).__name__.lower():
+            # A free tier's daily quota is spent: skip it until the next check.
+            model_health.record(model_key, False, error=f"rate limited: {str(e)[:80]}")
         # A model that's down/overloaded/EOL'd shouldn't break the chat —
         # fall back to a *different* model so the user still gets a reply.
         # NIM model availability has repeatedly shifted within a single day

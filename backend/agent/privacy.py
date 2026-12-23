@@ -178,6 +178,22 @@ def processing() -> List[Dict[str, str]]:
             ),
         },
     ]
+    from agent.models import _REGISTRY, model_keys
+
+    fallbacks = [k for k in model_keys(fallback_only=True) if k != DEFAULT_MODEL_KEY]
+    if fallbacks:
+        where = ", ".join(f"{get_model(k)['model']} at {_host(get_model(k)['base_url'])}" for k in fallbacks)
+        out.append({
+            "what": "Fallbacks",
+            "detail": f"If the chosen model doesn't answer, the same message goes to the next one that does: {where}.",
+        })
+    for k in model_keys():
+        note = _REGISTRY[k].get("data_note")
+        if note:
+            out.append({
+                "what": _REGISTRY[k]["label"],
+                "detail": f"Only used when you pick it. {note}",
+            })
     if embeddings.EMBED_PROVIDER == "ollama":
         where = _where(embeddings.OLLAMA_URL)
         out.append({
