@@ -13,7 +13,7 @@ import asyncio
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any
 
-from database import SessionLocal, User, SemanticFact, ChatMessage, ChatSession, WeeklyReflection, active_facts_clause
+from database import SessionLocal, User, SemanticFact, ChatMessage, ChatSession, Decision, WeeklyReflection, active_facts_clause
 
 REFLECTION_SWEEP_SECONDS = int(os.getenv("REFLECTION_SWEEP_SECONDS", "3600"))
 REFLECTION_PERIOD_DAYS = 7
@@ -29,7 +29,7 @@ def _serialize(r: "WeeklyReflection") -> Dict[str, Any]:
     }
 
 
-async def _summarize_week(facts_text: str, messages_text: str) -> Optional[str]:
+async def _summarize_week(facts_text: str, messages_text: str, wellbeing_text: str = "", decisions_text: str = "") -> Optional[str]:
     """Synthesize a week's worth of facts + conversation into a short,
     warm reflection. Returns None (not an error string) on failure so the
     caller can skip persisting a broken/empty reflection."""
@@ -47,6 +47,14 @@ async def _summarize_week(facts_text: str, messages_text: str) -> Optional[str]:
             f"--- FACTS LEARNED THIS WEEK ---\n{facts_text or '(none)'}\n\n"
             f"--- THINGS THEY SAID THIS WEEK ---\n{messages_text or '(none)'}\n"
         )
+        if decisions_text:
+            prompt += f"\n--- DECISIONS THEY MADE OR LOOKED BACK ON ---\n{decisions_text}\n"
+        if wellbeing_text:
+            prompt += (
+                "\n--- THEIR DAILY CHECK-INS (mood, energy, stress 1-5; sleep in hours) ---\n"
+                f"{wellbeing_text}\n"
+                "Mention how the week felt only if it adds something, gently, and never diagnose.\n"
+            )
         response = await llm.ainvoke(prompt)
         summary = response.content.strip()
         return summary or None
@@ -89,13 +97,32 @@ async def generate_weekly_reflection(user_id: str) -> Optional[Dict[str, Any]]:
                 .all()
             )
 
-    if not facts and not messages:
+    from agent.privacy import get_settings
+    from agent.wellbeing import reflection_text
+    wellbeing_text = (
+        reflection_text(user_id, now.date()) if get_settings(user_id)["wellbeing_in_reflection"] else ""
+    )
+    with SessionLocal() as db:
+        decisions = (
+            db.query(Decision)
+            .filter(
+                Decision.user_id == user_id,
+                (Decision.created_at >= week_start) | (Decision.reviewed_at >= week_start),
+            )
+            .all()
+        )
+        decisions_text = "\n".join(
+            f"- {d.title}" + (f" (looked back: {d.outcome_rating}; lesson: {d.lesson})" if d.reviewed_at and d.reviewed_at >= week_start else "")
+            for d in decisions
+        )
+
+    if not facts and not messages and not wellbeing_text and not decisions_text:
         return None
 
     facts_text = "\n".join(f"- {f.fact}" for f in facts)
     messages_text = "\n".join(f"- {m.content[:200]}" for m in messages)
 
-    summary = await _summarize_week(facts_text, messages_text)
+    summary = await _summarize_week(facts_text, messages_text, wellbeing_text, decisions_text)
     if not summary:
         return None
 

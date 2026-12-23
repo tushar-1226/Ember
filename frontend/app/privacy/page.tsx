@@ -311,6 +311,8 @@ export default function PrivacyPage() {
                 ["Past versions", c.past_versions, "/memory/changes"],
                 ["People", c.people, "/people"],
                 ["Commitments", c.commitments, "/commitments"],
+                ["Decisions", c.decisions, "/decisions"],
+                ["Check-ins", c.checkins, "/wellbeing"],
                 ["Workflows", c.workflows, null],
                 ["Chats", c.chats, "/reflect"],
                 ["Messages", c.messages, null],

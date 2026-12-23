@@ -24,7 +24,7 @@ from fastapi.testclient import TestClient
 import database
 from database import (
     Base, ApiKey, ChatMessage, ChatSession, OpenLoop, PrivacySettings, ProceduralWorkflow,
-    SemanticFact, UploadedFile, UserConnection, UserProfile, AmbientEvent, WeeklyReflection,
+    SemanticFact, UploadedFile, UserConnection, UserProfile, AmbientEvent, WeeklyReflection, Decision, WellbeingCheckin,
 )
 import main
 import agent.brief as brief
@@ -34,6 +34,7 @@ import agent.models as models
 import agent.open_loops as loops
 import agent.people as people
 import agent.privacy as privacy
+import agent.decisions as decisions
 from agent.auth import get_current_user
 
 USER = "privacy-user"
@@ -52,7 +53,7 @@ def install_db():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(bind=engine, tables=[t.__table__ for t in (
         ApiKey, ChatMessage, ChatSession, OpenLoop, PrivacySettings, ProceduralWorkflow, SemanticFact,
-        UploadedFile, UserConnection, UserProfile, AmbientEvent, WeeklyReflection,
+        UploadedFile, UserConnection, UserProfile, AmbientEvent, WeeklyReflection, Decision, WellbeingCheckin,
     )])
     # pgvector's column type doesn't exist in SQLite; a plain table is enough
     # for the deletes under test.
@@ -62,7 +63,7 @@ def install_db():
             "memory_id TEXT, content TEXT, embedding TEXT, created_at TIMESTAMP)"
         ))
     SessionLocal = sessionmaker(bind=engine)
-    for mod in (database, main, loops, brief, people, privacy, memory):
+    for mod in (database, main, loops, brief, people, privacy, memory, decisions):
         mod.SessionLocal = SessionLocal
     return SessionLocal, engine
 

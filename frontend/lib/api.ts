@@ -452,6 +452,8 @@ export type BriefFact = { id: string; fact: string; ends_at: string; hint: strin
 export type DailyBrief = {
   generated_at: string;
   birthdays: { key: string; name: string; date: string; days_until: number }[];
+  decisions_due: Decision[];
+  wellbeing: { checked_in_today: boolean; streak: number };
   local_date: string;
   commitments: {
     overdue: OpenLoop[];
@@ -492,7 +494,7 @@ async function sendJSON<T>(path: string, method: "PUT" | "PATCH" | "POST" | "DEL
 // ---------------------------------------------------------------------------
 // Privacy Center  (task: what Ember keeps, where it goes, what it must not learn)
 // ---------------------------------------------------------------------------
-export type PrivacySettings = { memory_paused: boolean; blocked_topics: string[] };
+export type PrivacySettings = { memory_paused: boolean; blocked_topics: string[]; wellbeing_in_reflection: boolean };
 
 export type PrivacySummary = {
   counts: {
@@ -501,6 +503,8 @@ export type PrivacySummary = {
     people: number;
     workflows: number;
     commitments: number;
+    decisions: number;
+    checkins: number;
     chats: number;
     messages: number;
     files: number;
@@ -840,3 +844,101 @@ export async function revokeApiKey(keyId: string): Promise<void> {
   const res = await authFetch(`/auth/keys/${keyId}`, { method: "DELETE" });
   if (!res.ok) throw new Error(`revoke failed: ${res.status}`);
 }
+
+// ---------------------------------------------------------------------------
+// Decision journal  (task: write decisions down, look back on them later)
+// ---------------------------------------------------------------------------
+export type DecisionRating = "better" | "as_expected" | "worse";
+
+export type Decision = {
+  id: string;
+  title: string;
+  context: string | null;
+  options: string | null;
+  expected: string | null;
+  confidence: number | null;
+  review_at: string | null;
+  due: boolean;
+  status: "open" | "reviewed";
+  outcome: string | null;
+  outcome_rating: DecisionRating | null;
+  lesson: string | null;
+  reviewed_at: string | null;
+  created_at: string | null;
+  remembered: boolean;
+};
+
+export type Calibration = {
+  reviewed: number;
+  outcomes: Record<DecisionRating, number>;
+  bands: { band: string; label: string; count: number; went_well: number }[];
+};
+
+export type NewDecision = {
+  title: string;
+  context?: string;
+  options?: string;
+  expected?: string;
+  confidence?: number;
+  review_at?: string | null;
+  remember?: boolean;
+};
+
+export const getDecisions = () => getJSON<{ decisions: Decision[]; calibration: Calibration }>("/decisions");
+export const createDecision = (d: NewDecision) => sendJSON<Decision>("/decisions", "POST", d);
+export const updateDecision = (id: string, d: Partial<NewDecision> & { clear_review?: boolean }) =>
+  sendJSON<Decision>(`/decisions/${encodeURIComponent(id)}`, "PATCH", d);
+export const reviewDecision = (
+  id: string,
+  r: { outcome?: string; rating: DecisionRating; lesson?: string; remember_lesson?: boolean }
+) => sendJSON<Decision>(`/decisions/${encodeURIComponent(id)}/review`, "POST", r);
+export const deleteDecision = (id: string) =>
+  sendJSON<{ status: string }>(`/decisions/${encodeURIComponent(id)}`, "DELETE");
+
+// ---------------------------------------------------------------------------
+// Wellbeing  (task: a daily check-in, and the patterns in them)
+// ---------------------------------------------------------------------------
+export type Checkin = {
+  day: string;
+  mood: number | null;
+  energy: number | null;
+  stress: number | null;
+  sleep_hours: number | null;
+  tags: string[];
+  note: string | null;
+};
+
+export type WeekSummary = {
+  days: number;
+  mood: number | null;
+  energy: number | null;
+  stress: number | null;
+  sleep_hours: number | null;
+};
+
+export type WellbeingOverview = {
+  today: string;
+  checkins: Checkin[];
+  insights: {
+    this_week: WeekSummary;
+    last_week: WeekSummary;
+    streak: number;
+    notes: { kind: string; text: string }[];
+    low_run: number;
+    support: boolean;
+  };
+  in_reflection: boolean;
+};
+
+/** The user's local date as YYYY-MM-DD. */
+export function localDay(d = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+export const getWellbeing = (days = 30) =>
+  getJSON<WellbeingOverview>(`/wellbeing?today=${localDay()}&days=${days}`);
+export const saveCheckin = (c: Partial<Checkin> & { day: string }) =>
+  sendJSON<Checkin>("/wellbeing/checkin", "PUT", c);
+export const deleteCheckin = (day: string) =>
+  sendJSON<{ status: string }>(`/wellbeing/checkin/${encodeURIComponent(day)}`, "DELETE");

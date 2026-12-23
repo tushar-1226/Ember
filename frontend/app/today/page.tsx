@@ -95,6 +95,7 @@ export default function TodayPage() {
     if (c.this_week.length) summary.push(`${c.this_week.length} more this week`);
   }
   if (brief?.ending_soon.length) summary.push(`${brief.ending_soon.length} ending soon`);
+  if (brief?.decisions_due.length) summary.push(brief.decisions_due.length === 1 ? "a decision to look back on" : `${brief.decisions_due.length} decisions to look back on`);
   if (brief?.birthdays.length) summary.push(brief.birthdays.length === 1 ? "a birthday this week" : `${brief.birthdays.length} birthdays this week`);
   if (brief && (brief.review.pending_changes || brief.review.fading)) summary.push("a few memories to review");
 
@@ -170,6 +171,22 @@ export default function TodayPage() {
                 )}
               </Card>
 
+              {brief.decisions_due.length > 0 && (
+                <Card title="Time to look back" action={<Link href="/decisions" className={linkAction}>journal</Link>}>
+                  <ul className="space-y-2">
+                    {brief.decisions_due.map((d) => (
+                      <li key={d.id} className="flex items-baseline justify-between gap-3 text-[14px]">
+                        <Link href="/decisions" className="min-w-0 text-foreground hover:underline">
+                          {d.title}
+                        </Link>
+                        <span className="shrink-0 font-mono text-[11px] text-faint">decided {d.created_at ? new Date(d.created_at).toLocaleDateString(undefined, { day: "numeric", month: "short" }) : ""}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="mt-3 text-[12px] text-faint">You wrote down what you expected. See how it turned out.</p>
+                </Card>
+              )}
+
               {(brief.ending_soon.length > 0 || brief.ended_recently.length > 0) && (
                 <Card title="Ending soon">
                   <ul className="space-y-2">
@@ -210,6 +227,18 @@ export default function TodayPage() {
 
             <div className="space-y-4">
               <ResurfacingCard />
+
+              {!brief.wellbeing.checked_in_today && (
+                <Card title="Check in">
+                  <p className="text-[14px] text-muted">
+                    How are you today? Ten seconds.
+                    {brief.wellbeing.streak > 0 && ` Your streak is ${brief.wellbeing.streak} ${brief.wellbeing.streak === 1 ? "day" : "days"}.`}
+                  </p>
+                  <Link href="/wellbeing" className="mt-3 inline-block rounded-full bg-foreground px-3.5 py-1.5 text-[12px] font-medium text-void">
+                    Check in
+                  </Link>
+                </Card>
+              )}
 
               {brief.birthdays.length > 0 && (
                 <Card title="Birthdays this week">

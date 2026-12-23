@@ -4,7 +4,8 @@ import { auth } from "@/auth";
 // Routes that require a signed-in session. Everything else (marketing pages,
 // /login, /signup) stays public.
 const PROTECTED_PREFIXES = [
-  "/today", "/reflect", "/commitments", "/people", "/privacy", "/projects", "/code", "/settings", "/garden",
+  "/today", "/reflect", "/commitments", "/people", "/privacy", "/decisions", "/wellbeing", "/projects", "/code",
+  "/settings", "/garden",
   "/memory", "/flower", "/cli",
 ];
 

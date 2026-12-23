@@ -105,6 +105,51 @@ class PrivacySettings(Base):
     memory_paused = Column(Boolean, default=False)
     # Topics never to remember, as a JSON list of short phrases.
     blocked_topics = Column(Text, default="[]")
+    # Whether wellbeing check-ins may go into the weekly reflection (the only
+    # place a model ever sees them).
+    wellbeing_in_reflection = Column(Boolean, default=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class Decision(Base):
+    """A decision written down when it was made, to be looked back on later.
+
+    The point is the review: what was expected next to what happened, so the
+    user (and Ember) can learn from it instead of rewriting the past.
+    """
+    __tablename__ = "decisions"
+    id = Column(String, primary_key=True, index=True)
+    user_id = Column(String, index=True, nullable=False)
+    title = Column(String)                     # the decision itself
+    context = Column(Text, nullable=True)      # the situation and why
+    options = Column(Text, nullable=True)      # what else was on the table
+    expected = Column(Text, nullable=True)     # what the user expects to happen
+    confidence = Column(Integer, nullable=True)  # 0-100, how sure they were
+    review_at = Column(DateTime, nullable=True, index=True)
+    status = Column(String, default="open", index=True)  # open | reviewed
+    outcome = Column(Text, nullable=True)
+    outcome_rating = Column(String, nullable=True)  # better | as_expected | worse
+    lesson = Column(Text, nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    # Facts written to memory from this decision, so deleting it removes them.
+    memory_fact_ids = Column(JSON, default=list)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+
+class WellbeingCheckin(Base):
+    """One short check-in per local day. Kept out of chat context: only the
+    weekly reflection uses it, and only while the user allows it."""
+    __tablename__ = "wellbeing_checkins"
+    id = Column(String, primary_key=True, index=True)
+    user_id = Column(String, index=True, nullable=False)
+    day = Column(String, index=True)           # the user's local date, YYYY-MM-DD
+    mood = Column(Integer, nullable=True)      # 1-5
+    energy = Column(Integer, nullable=True)    # 1-5
+    stress = Column(Integer, nullable=True)    # 1-5
+    sleep_hours = Column(Float, nullable=True)
+    tags = Column(JSON, default=list)
+    note = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 class UserProfile(Base):
@@ -357,6 +402,7 @@ def _add_new_columns():
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS valid_until_hint VARCHAR"))
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS entity_type VARCHAR"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_semantic_facts_entity_type ON semantic_facts (entity_type)"))
+        conn.execute(text("ALTER TABLE privacy_settings ADD COLUMN IF NOT EXISTS wellbeing_in_reflection BOOLEAN DEFAULT TRUE"))
 
 
 # Tables holding a vector column sized by EMBED_DIM.

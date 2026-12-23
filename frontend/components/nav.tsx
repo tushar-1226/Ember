@@ -28,6 +28,8 @@ export function Nav() {
     pathname?.startsWith("/commitments") ||
     pathname?.startsWith("/people") ||
     pathname?.startsWith("/privacy") ||
+    pathname?.startsWith("/decisions") ||
+    pathname?.startsWith("/wellbeing") ||
     pathname?.startsWith("/flower/dashboard") ||
     pathname?.startsWith("/projects") ||
     pathname?.startsWith("/code")

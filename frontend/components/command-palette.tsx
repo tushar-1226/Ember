@@ -26,6 +26,8 @@ const PAGES: { label: string; href: string; hint?: string }[] = [
   { label: "Commitments", href: "/commitments" },
   { label: "Chats", href: "/reflect" },
   { label: "People", href: "/people" },
+  { label: "Decisions", href: "/decisions", hint: "decision journal" },
+  { label: "Wellbeing", href: "/wellbeing", hint: "daily check-in" },
   { label: "Privacy", href: "/privacy", hint: "what Ember keeps" },
   { label: "Temporary chat", href: "/reflect?temp=1", hint: "nothing is saved" },
   { label: "Memory: facts", href: "/memory" },

@@ -40,6 +40,16 @@ const I = {
       <path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
     </svg>
   ),
+  decisions: (p: IconProps) => (
+    <svg viewBox="0 0 24 24" fill="none" className={p.className} width="18" height="18">
+      <path d="M6 3v18M6 4h11l-2.5 4L17 12H6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
+  wellbeing: (p: IconProps) => (
+    <svg viewBox="0 0 24 24" fill="none" className={p.className} width="18" height="18">
+      <path d="M3 12h4l2-5 4 10 2-5h6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
   chats: (p: IconProps) => (
     <svg viewBox="0 0 24 24" fill="none" className={p.className} width="18" height="18">
       <path d="M21 15a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
@@ -96,16 +106,33 @@ const I = {
 
 type NavItem = { key: string; label: string; Icon: (p: IconProps) => React.ReactElement; href: string; match: string };
 
-const NAV_ITEMS: NavItem[] = [
-  { key: "today", label: "Today", Icon: I.today, href: "/today", match: "/today" },
-  { key: "chats", label: "Chats", Icon: I.chats, href: "/reflect", match: "/reflect" },
-  { key: "commitments", label: "Commitments", Icon: I.commitments, href: "/commitments", match: "/commitments" },
-  { key: "people", label: "People", Icon: I.people, href: "/people", match: "/people" },
-  { key: "memory", label: "Memory", Icon: I.memory, href: "/memory", match: "/memory" },
-  { key: "projects", label: "Projects", Icon: I.projects, href: "/projects", match: "/projects" },
-  { key: "integrations", label: "Integrations", Icon: I.integrations, href: "/flower/dashboard", match: "/flower" },
-  { key: "code", label: "Ember Code", Icon: I.code, href: "/code", match: "/code" },
-  { key: "privacy", label: "Privacy", Icon: I.privacy, href: "/privacy", match: "/privacy" },
+const NAV_GROUPS: { label: string | null; items: NavItem[] }[] = [
+  {
+    label: null,
+    items: [
+      { key: "today", label: "Today", Icon: I.today, href: "/today", match: "/today" },
+      { key: "chats", label: "Chats", Icon: I.chats, href: "/reflect", match: "/reflect" },
+      { key: "commitments", label: "Commitments", Icon: I.commitments, href: "/commitments", match: "/commitments" },
+    ],
+  },
+  {
+    label: "You",
+    items: [
+      { key: "people", label: "People", Icon: I.people, href: "/people", match: "/people" },
+      { key: "memory", label: "Memory", Icon: I.memory, href: "/memory", match: "/memory" },
+      { key: "decisions", label: "Decisions", Icon: I.decisions, href: "/decisions", match: "/decisions" },
+      { key: "wellbeing", label: "Wellbeing", Icon: I.wellbeing, href: "/wellbeing", match: "/wellbeing" },
+      { key: "privacy", label: "Privacy", Icon: I.privacy, href: "/privacy", match: "/privacy" },
+    ],
+  },
+  {
+    label: "Build",
+    items: [
+      { key: "projects", label: "Projects", Icon: I.projects, href: "/projects", match: "/projects" },
+      { key: "code", label: "Ember Code", Icon: I.code, href: "/code", match: "/code" },
+      { key: "integrations", label: "Integrations", Icon: I.integrations, href: "/flower/dashboard", match: "/flower" },
+    ],
+  },
 ];
 
 /**
@@ -170,7 +197,7 @@ export function Sidebar({
   };
 
   const navLink =
-    "flex w-full items-center gap-3 rounded-lg px-3 py-2 text-[14px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-foreground/40";
+    "flex w-full items-center gap-3 rounded-lg px-3 py-1.5 text-[14px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-foreground/40";
 
   const content = (
     <div className="flex h-full w-64 flex-col border-r border-border-soft bg-surface">
@@ -211,31 +238,40 @@ export function Sidebar({
 
       {/* Primary nav */}
       <nav className="mt-3 space-y-0.5 px-3" aria-label="Main">
-        {NAV_ITEMS.map(({ key, label, Icon, href, match }) => {
-          const isActive = pathname === match || pathname.startsWith(`${match}/`);
-          return (
-            <Link
-              key={key}
-              href={href}
-              onClick={() => setOpen(false)}
-              aria-current={isActive ? "page" : undefined}
-              className={`${navLink} ${
-                isActive ? "bg-foreground text-void" : "text-muted hover:bg-raised/60 hover:text-foreground"
-              }`}
-            >
-              <Icon className={isActive ? "text-void" : "text-faint"} />
-              <span className="flex-1">{label}</span>
-              {key === "commitments" && dueCount > 0 && (
-                <span
-                  className={`rounded-full px-1.5 font-mono text-[10px] ${isActive ? "bg-void/15 text-void" : "bg-raised text-foreground"}`}
-                  aria-label={`${dueCount} due`}
-                >
-                  {dueCount}
-                </span>
-              )}
-            </Link>
-          );
-        })}
+        {NAV_GROUPS.map((group) => (
+          <div key={group.label ?? "main"} className={group.label ? "pt-3" : ""}>
+            {group.label && (
+              <p className="px-3 pb-1 font-mono text-[10px] uppercase tracking-[0.2em] text-faint">{group.label}</p>
+            )}
+            <div className="space-y-0.5">
+              {group.items.map(({ key, label, Icon, href, match }) => {
+                const isActive = pathname === match || pathname.startsWith(`${match}/`);
+                return (
+                  <Link
+                    key={key}
+                    href={href}
+                    onClick={() => setOpen(false)}
+                    aria-current={isActive ? "page" : undefined}
+                    className={`${navLink} ${
+                      isActive ? "bg-foreground text-void" : "text-muted hover:bg-raised/60 hover:text-foreground"
+                    }`}
+                  >
+                    <Icon className={isActive ? "text-void" : "text-faint"} />
+                    <span className="flex-1">{label}</span>
+                    {key === "commitments" && dueCount > 0 && (
+                      <span
+                        className={`rounded-full px-1.5 font-mono text-[10px] ${isActive ? "bg-void/15 text-void" : "bg-raised text-foreground"}`}
+                        aria-label={`${dueCount} due`}
+                      >
+                        {dueCount}
+                      </span>
+                    )}
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+        ))}
         {onOpenCustomize && (
           <button
             onClick={() => {
@@ -251,7 +287,7 @@ export function Sidebar({
       </nav>
 
       {/* Recents */}
-      <div className="mt-5 min-h-0 flex-1 overflow-y-auto px-3 pb-3" data-lenis-prevent>
+      <div className="mt-4 min-h-0 flex-1 overflow-y-auto px-3 pb-3" data-lenis-prevent>
         <p className="px-3 pb-1.5 font-mono text-[10px] uppercase tracking-[0.2em] text-faint">Recents</p>
         {chats.length === 0 ? (
           <p className="px-3 py-2 text-[13px] text-faint">No conversations yet.</p>

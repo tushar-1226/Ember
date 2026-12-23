@@ -118,7 +118,7 @@ async def delete_account(user_id: str = Depends(get_current_user)):
     from database import (
         SemanticFact, ProceduralWorkflow, MemoryEmbedding, DocumentChunk,
         Resurfacing, UserConnection, AmbientEvent, FlowerSettings, OpenLoop,
-        ApiKey, CliAuthRequest,
+        ApiKey, CliAuthRequest, WeeklyReflection, PrivacySettings, Decision, WellbeingCheckin,
     )
     with SessionLocal() as db:
         session_ids = [r[0] for r in db.query(ChatSession.id).filter(ChatSession.user_id == user_id).all()]
@@ -139,6 +139,11 @@ async def delete_account(user_id: str = Depends(get_current_user)):
         db.query(FlowerSettings).filter(FlowerSettings.user_id == user_id).delete(synchronize_session=False)
         db.query(ApiKey).filter(ApiKey.user_id == user_id).delete(synchronize_session=False)
         db.query(CliAuthRequest).filter(CliAuthRequest.user_id == user_id).delete(synchronize_session=False)
+        db.query(WeeklyReflection).filter(WeeklyReflection.user_id == user_id).delete(synchronize_session=False)
+        db.query(UserProfile).filter(UserProfile.id == user_id).delete(synchronize_session=False)
+        db.query(PrivacySettings).filter(PrivacySettings.user_id == user_id).delete(synchronize_session=False)
+        db.query(Decision).filter(Decision.user_id == user_id).delete(synchronize_session=False)
+        db.query(WellbeingCheckin).filter(WellbeingCheckin.user_id == user_id).delete(synchronize_session=False)
         db.query(User).filter(User.id == user_id).delete(synchronize_session=False)
         db.commit()
     return {"status": "success"}
@@ -1157,13 +1162,14 @@ async def privacy_summary(user_id: str = Depends(get_current_user)):
 class PrivacySettingsUpdate(BaseModel):
     memory_paused: Optional[bool] = None
     blocked_topics: Optional[list[str]] = None
+    wellbeing_in_reflection: Optional[bool] = None
 
 
 @app.put("/privacy/settings")
 async def update_privacy_settings(payload: PrivacySettingsUpdate, user_id: str = Depends(get_current_user)):
     """Pause learning, or set the topics Ember must never remember."""
     from agent.privacy import save_settings
-    return save_settings(user_id, payload.memory_paused, payload.blocked_topics)
+    return save_settings(user_id, payload.memory_paused, payload.blocked_topics, payload.wellbeing_in_reflection)
 
 
 @app.get("/privacy/topic")
@@ -1237,6 +1243,145 @@ async def people_forget(key: str, user_id: str = Depends(get_current_user)):
     if not deleted:
         raise HTTPException(status_code=404, detail="Person not found.")
     return {"status": "success", "deleted": deleted}
+
+
+# ---- Decision journal ----
+
+def _decision_date(value: Optional[str]) -> Optional[datetime]:
+    return _parse_utc(value) if value else None
+
+
+class DecisionCreate(BaseModel):
+    title: str
+    context: Optional[str] = None
+    options: Optional[str] = None
+    expected: Optional[str] = None
+    confidence: Optional[int] = None
+    review_at: Optional[str] = None  # ISO
+    remember: bool = True
+
+
+@app.get("/decisions")
+async def decisions_list(status: str = "all", user_id: str = Depends(get_current_user)):
+    """Decisions (all | open | due | reviewed), due for review first, with calibration."""
+    from agent.decisions import calibration, list_decisions
+    if status not in {"all", "open", "due", "reviewed"}:
+        raise HTTPException(status_code=400, detail="status must be all, open, due or reviewed.")
+    return {"decisions": list_decisions(user_id, status), "calibration": calibration(user_id)}
+
+
+@app.post("/decisions", status_code=201)
+async def decisions_create(payload: DecisionCreate, user_id: str = Depends(get_current_user)):
+    from agent.decisions import create
+    try:
+        return create(
+            user_id, payload.title, payload.context, payload.options, payload.expected,
+            payload.confidence, _decision_date(payload.review_at), payload.remember,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+class DecisionUpdate(BaseModel):
+    title: Optional[str] = None
+    context: Optional[str] = None
+    options: Optional[str] = None
+    expected: Optional[str] = None
+    confidence: Optional[int] = None
+    review_at: Optional[str] = None
+    clear_review: bool = False
+
+
+@app.patch("/decisions/{decision_id}")
+async def decisions_update(decision_id: str, payload: DecisionUpdate, user_id: str = Depends(get_current_user)):
+    from agent.decisions import update
+    fields = payload.model_dump(exclude={"review_at", "clear_review"})
+    if payload.clear_review:
+        fields["review_at"] = None
+    elif payload.review_at is not None:
+        fields["review_at"] = _parse_utc(payload.review_at)
+    updated = update(user_id, decision_id, **fields)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Decision not found.")
+    return updated
+
+
+class DecisionReview(BaseModel):
+    outcome: Optional[str] = None
+    rating: str  # better | as_expected | worse
+    lesson: Optional[str] = None
+    remember_lesson: bool = True
+
+
+@app.post("/decisions/{decision_id}/review")
+async def decisions_review(decision_id: str, payload: DecisionReview, user_id: str = Depends(get_current_user)):
+    """Record how a decision turned out, and what it taught."""
+    from agent.decisions import review
+    try:
+        reviewed = review(user_id, decision_id, payload.outcome, payload.rating, payload.lesson, payload.remember_lesson)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not reviewed:
+        raise HTTPException(status_code=404, detail="Decision not found.")
+    return reviewed
+
+
+@app.delete("/decisions/{decision_id}")
+async def decisions_delete(decision_id: str, user_id: str = Depends(get_current_user)):
+    """Delete a decision, and the memories written from it."""
+    from agent.decisions import delete
+    if not delete(user_id, decision_id):
+        raise HTTPException(status_code=404, detail="Decision not found.")
+    return {"status": "success"}
+
+
+# ---- Wellbeing ----
+
+def _local_day(day: Optional[str]):
+    from datetime import date as _date
+    try:
+        return _date.fromisoformat(day) if day else datetime.utcnow().date()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="day must be YYYY-MM-DD.")
+
+
+@app.get("/wellbeing")
+async def wellbeing_overview(today: Optional[str] = None, days: int = 30, user_id: str = Depends(get_current_user)):
+    """Recent check-ins and their patterns. `today` is the user's local date."""
+    from agent.wellbeing import overview
+    from agent.privacy import get_settings
+    out = overview(user_id, _local_day(today), max(7, min(days, 90)))
+    out["in_reflection"] = get_settings(user_id)["wellbeing_in_reflection"]
+    return out
+
+
+class CheckinPayload(BaseModel):
+    day: str  # the user's local date, YYYY-MM-DD
+    mood: Optional[int] = None
+    energy: Optional[int] = None
+    stress: Optional[int] = None
+    sleep_hours: Optional[float] = None
+    tags: list[str] = []
+    note: Optional[str] = None
+
+
+@app.put("/wellbeing/checkin")
+async def wellbeing_checkin(payload: CheckinPayload, user_id: str = Depends(get_current_user)):
+    """Save one day's check-in (replacing that day's, if any)."""
+    from agent.wellbeing import upsert
+    try:
+        return upsert(user_id, payload.day, payload.mood, payload.energy, payload.stress,
+                      payload.sleep_hours, payload.tags, payload.note)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.delete("/wellbeing/checkin/{day}")
+async def wellbeing_delete(day: str, user_id: str = Depends(get_current_user)):
+    from agent.wellbeing import delete
+    if not delete(user_id, _local_day(day).isoformat()):
+        raise HTTPException(status_code=404, detail="No check-in that day.")
+    return {"status": "success"}
 
 
 @app.get("/brief")
@@ -1725,7 +1870,10 @@ class PdfExportRequest(BaseModel):
 async def export_user_data(user_id: str = Depends(get_current_user)):
     """Download everything Ember remembers about this user as a single JSON file."""
     from fastapi import Response
-    from database import SemanticFact, ProceduralWorkflow
+    from database import SemanticFact, ProceduralWorkflow, OpenLoop, Decision, WellbeingCheckin
+    from agent.decisions import serialize as serialize_decision
+    from agent.open_loops import _serialize as serialize_loop
+    from agent.wellbeing import serialize as serialize_checkin
 
     with SessionLocal() as db:
         user = db.query(User).filter(User.id == user_id).first()
@@ -1765,6 +1913,12 @@ async def export_user_data(user_id: str = Depends(get_current_user)):
             "procedural_workflows": [
                 {"name": w.name, "description": w.description, "steps": w.steps}
                 for w in workflows
+            ],
+            "commitments": [serialize_loop(l) for l in db.query(OpenLoop).filter(OpenLoop.user_id == user_id).all()],
+            "decisions": [serialize_decision(d) for d in db.query(Decision).filter(Decision.user_id == user_id).all()],
+            "wellbeing_checkins": [
+                serialize_checkin(c)
+                for c in db.query(WellbeingCheckin).filter(WellbeingCheckin.user_id == user_id).order_by(WellbeingCheckin.day).all()
             ],
         }
 

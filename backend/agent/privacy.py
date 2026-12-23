@@ -23,6 +23,8 @@ from urllib.parse import urlparse
 from database import (
     SessionLocal,
     ApiKey,
+    Decision,
+    WellbeingCheckin,
     ChatMessage,
     ChatSession,
     MemoryEmbedding,
@@ -53,15 +55,19 @@ def get_settings(user_id: str) -> Dict[str, Any]:
     with SessionLocal() as db:
         row = db.query(PrivacySettings).filter(PrivacySettings.user_id == user_id).first()
         if not row:
-            return {"memory_paused": False, "blocked_topics": []}
+            return {"memory_paused": False, "blocked_topics": [], "wellbeing_in_reflection": True}
         try:
             topics = json.loads(row.blocked_topics or "[]")
         except ValueError:
             topics = []
-        return {"memory_paused": bool(row.memory_paused), "blocked_topics": clean_topics(topics)}
+        return {
+            "memory_paused": bool(row.memory_paused),
+            "blocked_topics": clean_topics(topics),
+            "wellbeing_in_reflection": row.wellbeing_in_reflection is not False,
+        }
 
 
-def save_settings(user_id: str, memory_paused=None, blocked_topics=None) -> Dict[str, Any]:
+def save_settings(user_id: str, memory_paused=None, blocked_topics=None, wellbeing_in_reflection=None) -> Dict[str, Any]:
     with SessionLocal() as db:
         row = db.query(PrivacySettings).filter(PrivacySettings.user_id == user_id).first()
         if not row:
@@ -71,6 +77,8 @@ def save_settings(user_id: str, memory_paused=None, blocked_topics=None) -> Dict
             row.memory_paused = bool(memory_paused)
         if blocked_topics is not None:
             row.blocked_topics = json.dumps(clean_topics(blocked_topics))
+        if wellbeing_in_reflection is not None:
+            row.wellbeing_in_reflection = bool(wellbeing_in_reflection)
         db.commit()
     return get_settings(user_id)
 
@@ -187,6 +195,10 @@ def processing() -> List[Dict[str, str]]:
             "detail": "When web search is on, the search query Ember writes is sent to Serper (Google results).",
         })
     out.append({
+        "what": "Wellbeing",
+        "detail": "Check-ins never go into chats. If you allow it, a weekly summary of them goes into your weekly reflection.",
+    })
+    out.append({
         "what": "Storage",
         "detail": "Chats, memories and files are stored in this Ember server's own database.",
     })
@@ -215,6 +227,8 @@ def summary(user_id: str) -> Dict[str, Any]:
             }),
             "workflows": db.query(ProceduralWorkflow).filter(ProceduralWorkflow.user_id == user_id).count(),
             "commitments": db.query(OpenLoop).filter(OpenLoop.user_id == user_id).count(),
+            "decisions": db.query(Decision).filter(Decision.user_id == user_id).count(),
+            "checkins": db.query(WellbeingCheckin).filter(WellbeingCheckin.user_id == user_id).count(),
             "chats": sessions.count(),
             "messages": db.query(ChatMessage).filter(ChatMessage.session_id.in_(sessions.subquery().select())).count(),
             "files": db.query(UploadedFile).filter(UploadedFile.user_id == user_id).count(),
