@@ -6,7 +6,7 @@ import { Sidebar } from "@/components/sidebar";
 import { ProjectSidebar } from "@/components/project-sidebar";
 import { ModelPicker } from "@/components/model-picker";
 import { motion, AnimatePresence } from "framer-motion";
-import { getChats, getProject, getChatHistory, streamChat, getModels, deleteChat, type ChatSummary, type ProjectSummary, type ModelInfo, type ModelKey, type UsedMemory } from "@/lib/api";
+import { getChats, getProject, getChatHistory, streamChat, getModels, chooseModel, deleteChat, type ChatSummary, type ProjectSummary, type ModelInfo, type ModelKey, type UsedMemory } from "@/lib/api";
 import { MemoryCitation } from "@/components/memory-citation";
 import { MessageContent } from "@/components/message-content";
 
@@ -24,7 +24,7 @@ export default function ProjectDetailView({ params }: { params: Promise<{ id: st
   const [project, setProject] = useState<ProjectSummary | null>(null);
   const [streaming, setStreaming] = useState(false);
   const [models, setModels] = useState<ModelInfo[]>([]);
-  const [model, setModel] = useState<ModelKey>("nemotron");
+  const [model, setModel] = useState<ModelKey>("");
   const [isRecording, setIsRecording] = useState(false);
   const [chatToDelete, setChatToDelete] = useState<string | null>(null);
   const [webSearchEnabled, setWebSearchEnabled] = useState(true);
@@ -53,7 +53,12 @@ export default function ProjectDetailView({ params }: { params: Promise<{ id: st
 
   useEffect(() => {
     getChats(projectId).then(setChats).catch(() => setChats([]));
-    getModels().then(setModels).catch(() => setModels([]));
+    getModels()
+      .then((list) => {
+        setModels(list);
+        setModel((cur) => chooseModel(list, cur || localStorage.getItem("ember_default_model")));
+      })
+      .catch(() => setModels([]));
     getProject(projectId).then(setProject).catch(console.error);
   }, [projectId]);
 
@@ -184,12 +189,7 @@ export default function ProjectDetailView({ params }: { params: Promise<{ id: st
   return (
     <div className="h-[100dvh] overflow-hidden bg-background">
       {/* Main App Sidebar */}
-      <Sidebar
-        chats={chats} // This is the global sidebar, it might make sense to leave it as global chats or hide it? We leave it for now.
-        activeId=""
-        onNewChat={() => {}}
-        onSelectChat={() => {}}
-      />
+      <Sidebar chats={chats} />
 
       <div className="flex h-full w-full md:pl-64">
         {/* Project Content Area */}

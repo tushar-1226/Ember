@@ -1115,6 +1115,41 @@ def _fact_brief(f) -> dict:
     }
 
 
+@app.get("/memory/changes")
+async def list_changes(limit: int = 100, user_id: str = Depends(get_current_user)):
+    """Every belief that replaced an earlier one, newest first: the timeline of
+    how Ember's picture of the user changed. Unlike /memory/revisions this
+    includes changes already confirmed, and each says whether it still awaits
+    review."""
+    from database import SemanticFact
+    limit = max(1, min(limit, 500))
+    with SessionLocal() as db:
+        revised = (
+            db.query(SemanticFact)
+            .filter(SemanticFact.user_id == user_id, SemanticFact.supersedes_id.isnot(None))
+            .order_by(SemanticFact.created_at.desc())
+            .limit(limit)
+            .all()
+        )
+        if not revised:
+            return []
+        previous = {
+            f.id: f
+            for f in db.query(SemanticFact)
+            .filter(SemanticFact.id.in_([r.supersedes_id for r in revised]))
+            .all()
+        }
+        return [
+            {
+                "current": _fact_brief(r),
+                "previous": _fact_brief(previous[r.supersedes_id]),
+                "pending_review": r.revision_ack is not True,
+            }
+            for r in revised
+            if r.supersedes_id in previous
+        ]
+
+
 @app.get("/memory/revisions")
 async def list_revisions(user_id: str = Depends(get_current_user)):
     """Beliefs that changed and haven't been confirmed yet — the garden's

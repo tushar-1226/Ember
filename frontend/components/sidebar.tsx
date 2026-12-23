@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
-import type { ChatSummary } from "@/lib/api";
+import { getChats, type ChatSummary } from "@/lib/api";
+import { CommandPalette, openCommandPalette } from "@/components/command-palette";
 
 /* --- Inline icons (no external icon lib) ------------------------------------ */
 type IconProps = { className?: string };
@@ -20,9 +21,20 @@ const I = {
       <path d="M21 15a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
     </svg>
   ),
+  memory: (p: IconProps) => (
+    <svg viewBox="0 0 24 24" fill="none" className={p.className} width="18" height="18">
+      <circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth="1.8" />
+      <circle cx="12" cy="12" r="8.5" stroke="currentColor" strokeWidth="1.8" strokeDasharray="3 3" />
+    </svg>
+  ),
   projects: (p: IconProps) => (
     <svg viewBox="0 0 24 24" fill="none" className={p.className} width="18" height="18">
       <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
+    </svg>
+  ),
+  integrations: (p: IconProps) => (
+    <svg viewBox="0 0 24 24" fill="none" className={p.className} width="18" height="18">
+      <path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0zM12 16v5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   ),
   customize: (p: IconProps) => (
@@ -33,6 +45,12 @@ const I = {
   code: (p: IconProps) => (
     <svg viewBox="0 0 24 24" fill="none" className={p.className} width="18" height="18">
       <path d="M16 18l6-6-6-6M8 6l-6 6 6 6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
+  search: (p: IconProps) => (
+    <svg viewBox="0 0 24 24" fill="none" className={p.className} width="16" height="16">
+      <circle cx="11" cy="11" r="7" stroke="currentColor" strokeWidth="1.8" />
+      <path d="M20 20l-3.5-3.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
     </svg>
   ),
   menu: (p: IconProps) => (
@@ -52,30 +70,53 @@ const I = {
   ),
 };
 
+type NavItem = { key: string; label: string; Icon: (p: IconProps) => React.ReactElement; href: string; match: string };
+
+const NAV_ITEMS: NavItem[] = [
+  { key: "chats", label: "Chats", Icon: I.chats, href: "/reflect", match: "/reflect" },
+  { key: "memory", label: "Memory", Icon: I.memory, href: "/memory", match: "/memory" },
+  { key: "projects", label: "Projects", Icon: I.projects, href: "/projects", match: "/projects" },
+  { key: "integrations", label: "Integrations", Icon: I.integrations, href: "/flower/dashboard", match: "/flower" },
+  { key: "code", label: "Ember Code", Icon: I.code, href: "/code", match: "/code" },
+];
+
+/**
+ * The app's left rail, shared by every signed-in surface.
+ *
+ * Only the chat page drives conversations itself, so the chat handlers are
+ * optional: anywhere else, picking a chat or starting a new one navigates to
+ * the chat page, and the rail loads its own recents when none are passed in.
+ */
 export function Sidebar({
-  chats,
-  activeId,
+  chats: chatsProp,
+  activeId = "",
   onNewChat,
   onSelectChat,
   onDeleteChat,
   onOpenCustomize,
 }: {
-  chats: ChatSummary[];
-  activeId: string;
-  onNewChat: () => void;
-  onSelectChat: (id: string) => void;
+  chats?: ChatSummary[];
+  activeId?: string;
+  onNewChat?: () => void;
+  onSelectChat?: (id: string) => void;
   onDeleteChat?: (id: string) => void;
   onOpenCustomize?: () => void;
 }) {
-  const NAV_ITEMS = [
-    { key: "chats", label: "Chats", Icon: I.chats, href: "/reflect" },
-    { key: "projects", label: "Projects", Icon: I.projects, href: "/projects" },
-    { key: "customize", label: "Customize", Icon: I.customize, onClick: onOpenCustomize },
-  ];
-
-  const pathname = usePathname();
+  const pathname = usePathname() || "";
+  const router = useRouter();
   const [open, setOpen] = useState(false); // mobile drawer
-  const { data: session } = useSession();
+  const [ownChats, setOwnChats] = useState<ChatSummary[]>([]);
+  const { data: session, status } = useSession();
+
+  useEffect(() => {
+    if (chatsProp || status !== "authenticated") return;
+    getChats().then(setOwnChats).catch(() => setOwnChats([]));
+  }, [chatsProp, status]);
+
+  const chats = chatsProp ?? ownChats;
+  const newChat = onNewChat ?? (() => router.push("/reflect?new=1"));
+  const selectChat = onSelectChat ?? ((id: string) => router.push(`/reflect?chat=${encodeURIComponent(id)}`));
+
   const email = session?.user?.email || "";
   const user = {
     firstName: email ? email[0].toUpperCase() : "U",
@@ -83,87 +124,77 @@ export function Sidebar({
     imageUrl: session?.user?.image || "",
   };
 
+  const navLink =
+    "flex w-full items-center gap-3 rounded-lg px-3 py-2 text-[14px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-foreground/40";
+
   const content = (
-    <div className="flex h-full w-64 flex-col border-r border-border-soft bg-surface/95 backdrop-blur-xl">
+    <div className="flex h-full w-64 flex-col border-r border-border-soft bg-surface">
       {/* Wordmark */}
       <div className="flex items-center gap-2 px-4 pb-2 pt-5">
         <span className="relative grid h-6 w-6 place-items-center">
-          <span className="absolute h-2 w-2 rounded-full bg-ember-amber shadow-ember animate-flicker" />
-          <span className="absolute h-6 w-6 rounded-full border border-ember-amber/25" />
+          <span className="absolute h-2 w-2 rounded-full bg-accent" />
+          <span className="absolute h-6 w-6 rounded-full border border-accent/25" />
         </span>
         <span className="font-display text-lg font-semibold tracking-tight text-foreground">Ember</span>
       </div>
 
-      {/* New chat */}
-      <div className="px-3 pt-3">
+      {/* New chat + search */}
+      <div className="space-y-1.5 px-3 pt-3">
         <button
           onClick={() => {
-            onNewChat();
+            newChat();
             setOpen(false);
           }}
-          data-cursor="hot"
-          className="flex w-full items-center gap-2.5 rounded-xl border border-border-soft bg-raised/60 px-3 py-2.5 text-sm font-medium text-foreground transition-colors hover:border-ember-amber/40 hover:bg-raised"
+          className="flex w-full items-center gap-2.5 rounded-xl border border-border-soft bg-raised/60 px-3 py-2.5 text-sm font-medium text-foreground transition-colors hover:border-border hover:bg-raised"
         >
-          <I.new className="text-ember-amber" />
+          <I.new className="text-muted" />
           New chat
+        </button>
+        <button
+          onClick={() => {
+            setOpen(false);
+            openCommandPalette();
+          }}
+          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] text-muted transition-colors hover:bg-raised/60 hover:text-foreground"
+          title="Search chats, memories and pages"
+        >
+          <I.search className="text-faint" />
+          <span className="flex-1 text-left">Search</span>
+          <kbd className="rounded border border-border-soft px-1.5 py-0.5 font-mono text-[10px] text-faint">Ctrl K</kbd>
         </button>
       </div>
 
       {/* Primary nav */}
-      <nav className="mt-3 space-y-0.5 px-3">
-        {NAV_ITEMS.map(({ key, label, Icon, onClick, href }) => {
-          const isActive = href && (pathname === href || (href !== "/" && pathname.startsWith(href)));
-          
-          if (href) {
-            return (
-              <Link
-                key={key}
-                href={href}
-                onClick={() => setOpen(false)}
-                className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-[14px] font-medium transition-colors ${
-                  isActive
-                    ? "bg-foreground text-void shadow-sm"
-                    : "text-muted hover:bg-raised/60 hover:text-foreground"
-                }`}
-                title={label}
-              >
-                <Icon className={isActive ? "text-void" : "text-faint"} />
-                {label}
-              </Link>
-            );
-          }
+      <nav className="mt-3 space-y-0.5 px-3" aria-label="Main">
+        {NAV_ITEMS.map(({ key, label, Icon, href, match }) => {
+          const isActive = pathname === match || pathname.startsWith(`${match}/`);
           return (
-            <button
+            <Link
               key={key}
-              onClick={
-                onClick
-                  ? () => {
-                      onClick();
-                      setOpen(false);
-                    }
-                  : undefined
-              }
-              className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-[14px] font-medium text-muted transition-colors hover:bg-raised/60 hover:text-foreground"
-              title={onClick ? label : `${label} (coming soon)`}
+              href={href}
+              onClick={() => setOpen(false)}
+              aria-current={isActive ? "page" : undefined}
+              className={`${navLink} ${
+                isActive ? "bg-foreground text-void" : "text-muted hover:bg-raised/60 hover:text-foreground"
+              }`}
             >
-              <Icon className="text-faint" />
+              <Icon className={isActive ? "text-void" : "text-faint"} />
               {label}
-            </button>
+            </Link>
           );
         })}
-        <Link
-          href="/code"
-          onClick={() => setOpen(false)}
-          className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-[14px] font-medium transition-colors ${
-            pathname?.startsWith("/code")
-              ? "bg-foreground text-void shadow-sm"
-              : "text-muted hover:bg-raised/60 hover:text-foreground"
-          }`}
-          title="Ember Code"
-        >
-          <I.code className={pathname?.startsWith("/code") ? "text-void" : "text-faint"} />
-          Ember Code
-        </Link>
+        {onOpenCustomize && (
+          <button
+            onClick={() => {
+              onOpenCustomize();
+              setOpen(false);
+            }}
+            className={`${navLink} text-muted hover:bg-raised/60 hover:text-foreground`}
+          >
+            <I.customize className="text-faint" />
+            Customize
+          </button>
+        )}
       </nav>
 
       {/* Recents */}
@@ -179,12 +210,12 @@ export function Sidebar({
                 <div
                   key={c.id}
                   className={`group flex items-center gap-1 rounded-lg pr-1 transition-colors ${
-                    active ? "bg-ember-amber/10" : "hover:bg-raised/60"
+                    active ? "bg-raised" : "hover:bg-raised/60"
                   }`}
                 >
                   <button
                     onClick={() => {
-                      onSelectChat(c.id);
+                      selectChat(c.id);
                       setOpen(false);
                     }}
                     className={`min-w-0 flex-1 truncate px-3 py-2 text-left text-[13px] ${
@@ -197,8 +228,9 @@ export function Sidebar({
                   {onDeleteChat && (
                     <button
                       onClick={() => onDeleteChat(c.id)}
-                      className="shrink-0 rounded-md p-1.5 text-faint opacity-0 transition hover:text-ember-coral group-hover:opacity-100"
+                      className="shrink-0 rounded-md p-1.5 text-faint opacity-0 transition hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
                       title="Delete chat"
+                      aria-label={`Delete chat ${c.title || "Untitled"}`}
                     >
                       <I.trash />
                     </button>
@@ -210,7 +242,7 @@ export function Sidebar({
         )}
       </div>
 
-      {/* User footer — opens Settings & User Profile */}
+      {/* User footer — opens Settings */}
       <div className="flex items-center justify-between border-t border-border-soft px-3 py-3">
         <Link
           href="/settings"
@@ -218,24 +250,14 @@ export function Sidebar({
           className="flex flex-1 items-center gap-2.5 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-raised/60"
           title="Settings"
         >
-          <span className="grid h-7 w-7 place-items-center rounded-full bg-raised text-xs font-semibold text-foreground overflow-hidden">
-            {user?.imageUrl ? <img src={user.imageUrl} alt="Avatar" className="h-full w-full object-cover" /> : user?.firstName?.[0] || "U"}
+          <span className="grid h-7 w-7 place-items-center overflow-hidden rounded-full bg-raised text-xs font-semibold text-foreground">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            {user.imageUrl ? <img src={user.imageUrl} alt="" className="h-full w-full object-cover" /> : user.firstName}
           </span>
           <div className="min-w-0 flex-1">
-            <p className="truncate text-[13px] font-medium text-foreground">{user?.fullName || "User"}</p>
-            <p className="text-[11px] text-faint">Ember · private</p>
+            <p className="truncate text-[13px] font-medium text-foreground">{user.fullName}</p>
+            <p className="text-[11px] text-faint">Settings</p>
           </div>
-          <svg viewBox="0 0 24 24" fill="none" width="16" height="16" className="shrink-0 text-faint">
-            <line x1="21" x2="14" y1="4" y2="4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            <line x1="10" x2="3" y1="4" y2="4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            <line x1="21" x2="12" y1="12" y2="12" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            <line x1="8" x2="3" y1="12" y2="12" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            <line x1="21" x2="16" y1="20" y2="20" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            <line x1="12" x2="3" y1="20" y2="20" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            <line x1="14" x2="14" y1="2" y2="6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            <line x1="8" x2="8" y1="10" y2="14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            <line x1="16" x2="16" y1="18" y2="22" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-          </svg>
         </Link>
         <div className="pl-2">
           <button
@@ -253,10 +275,12 @@ export function Sidebar({
 
   return (
     <>
+      <CommandPalette chats={chats} onSelectChat={selectChat} onNewChat={newChat} />
+
       {/* Mobile open button */}
       <button
         onClick={() => setOpen(true)}
-        className="fixed left-4 top-4 z-40 grid h-10 w-10 place-items-center rounded-xl border border-border-soft bg-surface/80 text-muted backdrop-blur md:hidden"
+        className="fixed left-4 top-4 z-40 grid h-10 w-10 place-items-center rounded-xl border border-border-soft bg-surface text-muted md:hidden"
         aria-label="Open menu"
       >
         <I.menu />
@@ -273,14 +297,15 @@ export function Sidebar({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
+              transition={{ duration: 0.15 }}
               onClick={() => setOpen(false)}
-              className="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm md:hidden"
+              className="fixed inset-0 z-40 bg-black/60 md:hidden"
             />
             <motion.aside
               initial={{ x: "-100%" }}
               animate={{ x: 0 }}
               exit={{ x: "-100%" }}
-              transition={{ type: "spring", stiffness: 400, damping: 40 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
               className="fixed inset-y-0 left-0 z-50 md:hidden"
             >
               {content}

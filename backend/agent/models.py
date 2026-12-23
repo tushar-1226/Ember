@@ -58,6 +58,9 @@ _REGISTRY: Dict[str, Dict[str, Any]] = {
         "env_key": "CHAT_API_KEY",
         "env_model": "CHAT_MODEL",
         "default_model": "nvidia/nemotron-3-super-120b-a12b",
+        # NIM returns 410 Gone for this id (checked 2026-12-22). Kept so an old
+        # saved choice resolves, but hidden from the dropdown and the fallbacks.
+        "retired": True,
         "temperature": 0.7,
         "top_p": 0.95,
         "extra_body": {},
@@ -71,6 +74,9 @@ _REGISTRY: Dict[str, Dict[str, Any]] = {
         "env_key": "LITE_API_KEY",
         "env_model": "LITE_MODEL",
         "default_model": "nvidia/nemotron-3-nano-30b-a3b",
+        # NIM returns 410 Gone for this id (checked 2026-12-22). Kept so an old
+        # saved choice resolves, but hidden from the dropdown and the fallbacks.
+        "retired": True,
         "temperature": 0.7,
         "top_p": 0.95,
         "extra_body": {},
@@ -148,11 +154,15 @@ def model_keys(fallback_only: bool = False) -> List[str]:
     model is still alive (NIM availability has shifted within a day), but a
     model that hangs instead of failing would hold every fallback for
     LLM_TIMEOUT, so those are marked "fallback": False and left out."""
-    return [k for k, m in _REGISTRY.items() if not fallback_only or m.get("fallback", True)]
+    return [
+        k for k, m in _REGISTRY.items()
+        if not m.get("retired") and (not fallback_only or m.get("fallback", True))
+    ]
 
 
 def list_models() -> List[Dict[str, Any]]:
-    """Public metadata for the frontend dropdown (no keys/params leaked)."""
+    """Public metadata for the frontend dropdown (no keys/params leaked).
+    Retired models are left out; `default` marks the one a new chat starts on."""
     return [
         {
             "key": key,
@@ -160,8 +170,10 @@ def list_models() -> List[Dict[str, Any]]:
             "ability": m["ability"],
             "description": m["description"],
             "kind": m["kind"],
+            "default": key == DEFAULT_MODEL_KEY,
         }
         for key, m in _REGISTRY.items()
+        if not m.get("retired")
     ]
 
 
@@ -191,9 +203,13 @@ def background_llm(temperature: float = 0.0):
 
 def get_model(key: str) -> Dict[str, Any]:
     """Resolve a model key to a runnable config (model id + key from the env)."""
-    m = _REGISTRY.get(key) or _REGISTRY[DEFAULT_MODEL_KEY]
+    # An unknown or retired key (say, a choice saved in the browser before the
+    # model was retired) runs on the default instead of failing.
+    if key not in _REGISTRY or _REGISTRY[key].get("retired"):
+        key = DEFAULT_MODEL_KEY
+    m = _REGISTRY[key]
     return {
-        "key": key if key in _REGISTRY else DEFAULT_MODEL_KEY,
+        "key": key,
         "model": os.getenv(m["env_model"], m["default_model"]),
         "api_key": os.getenv(m["env_key"]) or os.getenv("NEMOTRON_API_KEY"),
         "base_url": _NIM_BASE_URL,

@@ -41,12 +41,7 @@ export default function ProjectsPage() {
 
   return (
     <div className="h-[100dvh] overflow-hidden bg-background">
-      <Sidebar
-        chats={chats}
-        activeId=""
-        onNewChat={() => {}}
-        onSelectChat={() => {}}
-      />
+      <Sidebar chats={chats} />
 
       <main className="relative flex h-[100dvh] w-full flex-col overflow-y-auto px-6 md:pl-64">
         <div className="mx-auto w-full max-w-5xl py-12">

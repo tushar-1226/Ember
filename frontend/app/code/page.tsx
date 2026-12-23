@@ -9,6 +9,7 @@ import { EmberCritter } from "@/components/ember-critter";
 import {
   streamChat,
   getModels,
+  chooseModel,
   getWorkspaceFiles,
   getWorkspaceFile,
   type ModelKey,
@@ -256,7 +257,7 @@ export default function EmberCodePage() {
   const [streaming, setStreaming] = useState(false);
   const [tool, setTool] = useState<string | null>(null);
   const [models, setModels] = useState<ModelInfo[]>([]);
-  const [model, setModel] = useState<ModelKey>("nemotron");
+  const [model, setModel] = useState<ModelKey>("");
   const [threadId, setThreadId] = useState("");
   const [sessions, setSessions] = useState<Session[]>([]);
   const [activeSession, setActiveSession] = useState("");
@@ -279,7 +280,12 @@ export default function EmberCodePage() {
   useEffect(() => {
     setThreadId(newThreadId());
     setName(loadProfile().callYou || loadProfile().fullName || "");
-    getModels().then(setModels).catch(() => setModels([]));
+    getModels()
+      .then((list) => {
+        setModels(list);
+        setModel((cur) => chooseModel(list, cur || localStorage.getItem("ember_default_model")));
+      })
+      .catch(() => setModels([]));
   }, []);
 
   useEffect(() => {

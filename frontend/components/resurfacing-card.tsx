@@ -76,11 +76,11 @@ export function ResurfacingCard() {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -12, scale: 0.98 }}
           transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
-          className="relative mx-auto mb-8 w-full max-w-xl overflow-hidden rounded-3xl border border-border-soft bg-surface/70 p-6 backdrop-blur-xl"
+          className="relative mx-auto mb-8 w-full max-w-xl overflow-hidden rounded-3xl border border-border-soft bg-surface p-6"
         >
           <div className="relative">
             <div className="mb-3 flex items-center gap-2">
-              <span className="h-1.5 w-1.5 animate-flicker rounded-full bg-ember-amber" />
+              <span className="h-1.5 w-1.5 rounded-full bg-accent" />
               <span className="font-mono text-[11px] uppercase tracking-[0.25em] text-faint">
                 Ember remembered
               </span>
@@ -107,7 +107,7 @@ export function ResurfacingCard() {
                   onClick={() => respond(a.reaction)}
                   className={
                     a.reaction === "helpful"
-                      ? "rounded-full bg-ember-amber/90 px-4 py-1.5 text-[13px] font-medium text-void transition-transform hover:scale-[1.03]"
+                      ? "rounded-full bg-foreground px-4 py-1.5 text-[13px] font-medium text-void"
                       : "rounded-full border border-border-soft bg-surface/50 px-4 py-1.5 text-[13px] text-muted transition-colors hover:text-foreground"
                   }
                 >

@@ -312,7 +312,11 @@ class MemoryStore:
                     "fact": f.fact,
                     "category": f.category,
                     "entity": f.entity,
-                    "pinned": bool(f.pinned)
+                    "pinned": bool(f.pinned),
+                    "durability": f.durability,
+                    "valid_until": f.valid_until.isoformat() if f.valid_until else None,
+                    "valid_until_hint": f.valid_until_hint,
+                    "session_id": f.session_id,
                 }
                 for f in facts
             ]

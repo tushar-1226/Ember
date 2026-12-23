@@ -8,9 +8,8 @@ import { useSession, signOut } from "next-auth/react";
 
 const LINKS = [
   { label: "Reflect", href: "/reflect" },
-  { label: "Garden", href: "/garden" },
+  { label: "Memory", href: "/memory" },
   { label: "Flower", href: "/flower" },
-  { label: "Lab", href: "/lab" },
   { label: "Story", href: "/#story" },
 ];
 
@@ -24,6 +23,8 @@ export function Nav() {
   if (
     pathname?.startsWith("/reflect") ||
     pathname?.startsWith("/settings") ||
+    pathname?.startsWith("/memory") ||
+    pathname?.startsWith("/flower/dashboard") ||
     pathname?.startsWith("/projects") ||
     pathname?.startsWith("/code")
   )

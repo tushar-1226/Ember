@@ -32,7 +32,7 @@ export default function NotionDashboardPage() {
 
   if (loading) {
     return (
-      <main className="relative min-h-screen pb-32 pt-24 px-6 md:px-12 lg:px-16 flex items-center justify-center">
+      <main className="relative min-h-screen pb-32 pt-16 md:pt-10 px-6 md:px-12 lg:px-16 flex items-center justify-center">
         <div className="flex flex-col items-center gap-4">
           <div className="h-8 w-8 animate-spin rounded-full border-2 border-ember-gold border-t-transparent" />
           <p className="text-sm text-muted">Syncing with Notion workspace...</p>
@@ -43,7 +43,7 @@ export default function NotionDashboardPage() {
 
   if (error || !data) {
     return (
-      <main className="relative min-h-screen pb-32 pt-24 px-6 md:px-12 lg:px-16">
+      <main className="relative min-h-screen pb-32 pt-16 md:pt-10 px-6 md:px-12 lg:px-16">
         <Link href="/flower/dashboard" className="mb-6 inline-flex items-center gap-2 text-sm text-faint transition-colors hover:text-foreground">
           &larr; Back to Dashboard
         </Link>
@@ -61,7 +61,7 @@ export default function NotionDashboardPage() {
   const hasContent = data.databases.length > 0 || data.recent_pages.length > 0;
 
   return (
-    <main className="relative min-h-screen pb-32 pt-24">
+    <main className="relative min-h-screen pb-32 pt-16 md:pt-10">
       {/* Header */}
       <section className="px-6 py-8 md:px-12 lg:px-16 w-full border-b border-border-soft bg-surface/30">
         <div className="w-full">

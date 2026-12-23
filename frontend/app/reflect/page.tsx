@@ -7,15 +7,18 @@ import { Sidebar } from "@/components/sidebar";
 import { CustomizePanel } from "@/components/customize-panel";
 import { MessageContent } from "@/components/message-content";
 import { MemoryCitation } from "@/components/memory-citation";
+import { ResurfacingCard } from "@/components/resurfacing-card";
 import {
   streamChat,
   getModels,
+  chooseModel,
   getChats,
   getChatHistory,
   deleteChat,
   uploadFile,
   exportChatPdf,
   getMemoryFacts,
+  deleteMemoryFact,
   getOpenLoops,
   resolveLoop,
   type OpenLoop,
@@ -58,6 +61,14 @@ function promptForNow() {
   return HOURLY_PROMPTS[new Date().getHours()];
 }
 
+function dayPartForNow() {
+  const h = new Date().getHours();
+  if (h >= 5 && h < 12) return "This morning";
+  if (h >= 12 && h < 17) return "This afternoon";
+  if (h >= 17 && h < 21) return "This evening";
+  return "Tonight";
+}
+
 const ACCEPT = ".pdf,.csv,.xlsx,.xls,.png,.jpg,.jpeg,.gif,.webp,image/*";
 
 type Msg = { role: "user" | "assistant"; content: string; usedMemories?: UsedMemory[] };
@@ -76,8 +87,8 @@ export default function ReflectPage() {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [streaming, setStreaming] = useState(false);
   const [tool, setTool] = useState<string | null>(null);
-  const [model, setModel] = useState<ModelKey>("nemotron");
-  const [defaultModel, setDefaultModel] = useState<ModelKey>("nemotron");
+  const [model, setModel] = useState<ModelKey>("");
+  const [defaultModel, setDefaultModel] = useState<ModelKey>("");
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [threadId, setThreadId] = useState<string>("");
   const [chats, setChats] = useState<ChatSummary[]>([]);
@@ -98,22 +109,45 @@ export default function ReflectPage() {
   // Start with the 10pm line so server and first client render match, then
   // switch to the real hour after mount to avoid a hydration mismatch.
   const [prompt, setPrompt] = useState(HOURLY_PROMPTS[22]);
+  const [dayPart, setDayPart] = useState("Tonight");
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  // Stable thread id per browser so the conversation continues across visits.
+  // Other pages link here with a chat to open (?chat=), a fresh chat (?new=1),
+  // a temporary one (?temp=1), or a question to start with (?ask=). Without
+  // any, keep a stable thread per browser so the conversation continues.
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const chat = params.get("chat");
+    const ask = params.get("ask");
+    if (params.toString()) window.history.replaceState(null, "", "/reflect");
+    if (ask) setValue(ask);
+    if (chat) {
+      selectChat(chat);
+      return;
+    }
+    if (params.get("temp") === "1") {
+      newChat(true);
+      return;
+    }
+    if (params.get("new") === "1") {
+      newChat(false);
+      return;
+    }
     let id = localStorage.getItem("ember_thread");
     if (!id) {
       id = makeThreadId();
       localStorage.setItem("ember_thread", id);
     }
     setThreadId(id);
+    // Runs once on mount; selectChat/newChat only read state set here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Pick the line for the current hour, then refresh it on each hour boundary.
   useEffect(() => {
     setPrompt(promptForNow());
+    setDayPart(dayPartForNow());
     let timer: ReturnType<typeof setTimeout>;
     const scheduleNextHour = () => {
       const now = new Date();
@@ -121,6 +155,7 @@ export default function ReflectPage() {
         (60 - now.getMinutes()) * 60_000 - now.getSeconds() * 1_000 - now.getMilliseconds();
       timer = setTimeout(() => {
         setPrompt(promptForNow());
+        setDayPart(dayPartForNow());
         scheduleNextHour();
       }, msToNextHour);
     };
@@ -129,14 +164,17 @@ export default function ReflectPage() {
   }, []);
 
   useEffect(() => {
-    getModels().then(setModels).catch(() => setModels([]));
+    // Start on the saved model while it is still offered, else the backend's default.
+    getModels()
+      .then((list) => {
+        setModels(list);
+        const key = chooseModel(list, localStorage.getItem("ember_default_model"));
+        setDefaultModel(key);
+        setModel((cur) => (cur && list.some((m) => m.key === cur) ? cur : key));
+      })
+      .catch(() => setModels([]));
     loadChats();
     loadLoops();
-    const stored = localStorage.getItem("ember_default_model") as ModelKey | null;
-    if (stored) {
-      setDefaultModel(stored);
-      setModel(stored);
-    }
   }, []);
 
   // Voice mode is entirely browser-native (Web Speech API) — no backend or
@@ -228,6 +266,17 @@ export default function ReflectPage() {
 
   function dismissNoticed(id: string) {
     setNoticed((prev) => prev.filter((n) => n.id !== id));
+  }
+
+  // "Don't keep that": the fact was just learned from this chat, so forgetting
+  // it is the undo.
+  async function forgetNoticed(id: string) {
+    try {
+      await deleteMemoryFact(id);
+      dismissNoticed(id);
+    } catch {
+      /* leave the chip so the user can retry */
+    }
   }
 
   function changeDefaultModel(key: ModelKey) {
@@ -337,7 +386,7 @@ export default function ReflectPage() {
     setValue("");
     const attNote =
       attachments.length > 0
-        ? `\n\n📎 ${attachments.map((a) => a.filename).join(", ")}`
+        ? `\n\nAttached: ${attachments.map((a) => a.filename).join(", ")}`
         : "";
     setMessages((m) => [
       ...m,
@@ -378,7 +427,7 @@ export default function ReflectPage() {
           } else if ("error" in e) {
             setMessages((m) => {
               const copy = [...m];
-              copy[copy.length - 1] = { role: "assistant", content: "⚠️ Something went wrong reaching Ember." };
+              copy[copy.length - 1] = { role: "assistant", content: "Something went wrong reaching Ember. Try again in a moment." };
               return copy;
             });
           }
@@ -387,7 +436,7 @@ export default function ReflectPage() {
     } catch {
       setMessages((m) => {
         const copy = [...m];
-        copy[copy.length - 1] = { role: "assistant", content: "⚠️ Couldn't reach the backend. Is it running on :8080?" };
+        copy[copy.length - 1] = { role: "assistant", content: "Couldn't reach Ember. Check your connection and try again." };
         return copy;
       });
     } finally {
@@ -471,10 +520,12 @@ export default function ReflectPage() {
             started ? "pt-20 pb-6" : "justify-center"
           }`}
         >
+          {!started && !temporary && <ResurfacingCard />}
+
           {!started && (
             <div className="mb-10 text-center">
               <p className="font-mono text-[11px] uppercase tracking-[0.35em] text-faint">
-                {temporary ? "Temporary" : "Tonight"}
+                {temporary ? "Temporary" : dayPart}
               </p>
               <h1 className="mx-auto mt-5 max-w-2xl font-display text-5xl font-semibold leading-[1.05] tracking-tight text-foreground sm:text-6xl">
                 {prompt}
@@ -582,10 +633,18 @@ export default function ReflectPage() {
                 {noticed.map((n) => (
                   <span
                     key={n.id}
-                    className="inline-flex max-w-[280px] items-center gap-2 rounded-lg border border-border-soft bg-raised/70 py-1.5 pl-2.5 pr-2 text-[12px] text-muted"
+                    className="inline-flex max-w-[340px] items-center gap-2 rounded-lg border border-border-soft bg-raised/70 py-1.5 pl-2.5 pr-2 text-[12px] text-muted"
                   >
                     <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-ember-amber/70" />
-                    <span className="truncate">noticed: {n.fact}</span>
+                    <span className="truncate" title={n.fact}>remembered: {n.fact}</span>
+                    <button
+                      type="button"
+                      onClick={() => forgetNoticed(n.id)}
+                      title="Don't keep this memory"
+                      className="shrink-0 font-mono text-[10px] uppercase tracking-widest text-faint transition-colors hover:text-foreground"
+                    >
+                      undo
+                    </button>
                     <button
                       type="button"
                       onClick={() => dismissNoticed(n.id)}

@@ -1,170 +1,447 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import dynamic from "next/dynamic";
-import { Reveal } from "@/components/reveal";
-import { getMemoryGraph, getMemoryFacts, deleteMemoryFact } from "../../lib/api";
+import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { FactHistory } from "@/components/fact-history";
+import {
+  getSemanticMemories,
+  getMemoryStats,
+  correctMemory,
+  pinMemory,
+  deleteMemoryFact,
+  getLatestReflection,
+  getFadingMemories,
+  getRevisions,
+  type SemanticMemory,
+  type MemoryStats,
+  type WeeklyReflection,
+  type Durability,
+} from "@/lib/api";
+import { DURABILITY_HELP, DURABILITY_LABEL, shortDate, validityOf } from "@/lib/memory-format";
 
-const ForceGraph2D = dynamic(() => import("react-force-graph-2d"), { ssr: false });
+type Filter = "all" | "pinned" | Durability | "ended";
+type Sort = "strongest" | "newest" | "oldest";
 
-type GraphData = { nodes: any[]; links: any[] };
+const FILTERS: { key: Filter; label: string }[] = [
+  { key: "all", label: "All" },
+  { key: "pinned", label: "Pinned" },
+  { key: "stable", label: "Lasting" },
+  { key: "slow", label: "Changes slowly" },
+  { key: "transient", label: "Temporary" },
+  { key: "ended", label: "Ended" },
+];
 
-export default function MemoryDashboard() {
-  const [activeTab, setActiveTab] = useState<"graph" | "list">("graph");
-  const [graphData, setGraphData] = useState<GraphData | null>(null);
-  const [facts, setFacts] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+function time(ts: string | null) {
+  const t = ts ? new Date(ts).getTime() : NaN;
+  return Number.isNaN(t) ? 0 : t;
+}
 
-  const fetchGraph = () => getMemoryGraph().then(setGraphData);
-  const fetchFacts = () => getMemoryFacts().then(setFacts);
+function StrengthMeter({ value }: { value: number }) {
+  const pct = Math.round(Math.max(0, Math.min(1, value)) * 100);
+  return (
+    <span className="flex items-center gap-2" title={`Confidence ${pct}%`}>
+      <span className="h-1 w-12 overflow-hidden rounded-full bg-raised" aria-hidden>
+        <span className="block h-1 rounded-full bg-muted" style={{ width: `${pct}%` }} />
+      </span>
+      <span className="sr-only">Confidence {pct}%</span>
+    </span>
+  );
+}
 
-  const deleteFact = async (id: string) => {
+function FactCard({
+  m,
+  onChanged,
+  onRemoved,
+}: {
+  m: SemanticMemory;
+  onChanged: (oldId: string, next: SemanticMemory) => void;
+  onRemoved: (id: string) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(m.fact);
+  const [busy, setBusy] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const validity = validityOf(m);
+
+  async function save() {
+    const t = text.trim();
+    if (!t) return;
+    setBusy(true);
     try {
-      await deleteMemoryFact(id);
-      await Promise.all([fetchFacts(), fetchGraph()]);
-    } catch (e) {
-      console.error(e);
+      const { id } = await correctMemory(m.id, t);
+      // A correction is stored as a new version, so the id moves with it.
+      onChanged(m.id, { ...m, id: id || m.id, fact: t });
+      setEditing(false);
+    } catch {
+      /* stay in edit mode so the user can retry */
+    } finally {
+      setBusy(false);
     }
-  };
+  }
+
+  async function togglePin() {
+    setBusy(true);
+    try {
+      await pinMemory(m.id, !m.pinned);
+      onChanged(m.id, { ...m, pinned: !m.pinned });
+    } catch {
+      /* unchanged */
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function forget() {
+    if (!confirm("Forget this memory? This can't be undone.")) return;
+    setBusy(true);
+    try {
+      await deleteMemoryFact(m.id);
+      onRemoved(m.id);
+    } catch {
+      setBusy(false);
+    }
+  }
+
+  const action =
+    "font-mono text-[10px] uppercase tracking-widest text-faint transition-colors hover:text-foreground focus-visible:text-foreground focus-visible:outline-none disabled:opacity-40";
+
+  return (
+    <article className="flex flex-col rounded-2xl border border-border-soft bg-surface p-5 transition-colors hover:border-border">
+      <div className="flex items-center justify-between gap-3">
+        <span className="truncate font-mono text-[11px] uppercase tracking-widest text-faint">
+          {m.category || m.entity || "Memory"}
+        </span>
+        <StrengthMeter value={m.confidence ?? 1} />
+      </div>
+
+      {editing ? (
+        <div className="mt-4">
+          <textarea
+            autoFocus
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            rows={3}
+            aria-label="Edit memory"
+            className="w-full resize-none rounded-lg border border-border-soft bg-void px-3 py-2 text-[15px] leading-relaxed text-foreground focus:outline-none focus:ring-1 focus:ring-foreground/30"
+          />
+          <div className="mt-2 flex items-center gap-4">
+            <button type="button" disabled={busy} onClick={save} className={action}>
+              {busy ? "saving" : "save"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditing(false);
+                setText(m.fact);
+              }}
+              className={action}
+            >
+              cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        <p className="mt-4 text-[15px] leading-relaxed text-foreground">{m.fact}</p>
+      )}
+
+      <div className="mt-4 flex flex-wrap items-center gap-1.5">
+        {m.pinned && (
+          <span className="rounded-full border border-border px-2 py-0.5 font-mono text-[10px] uppercase tracking-widest text-foreground">
+            pinned
+          </span>
+        )}
+        {m.durability && (
+          <span
+            title={DURABILITY_HELP[m.durability]}
+            className="rounded-full border border-border-soft px-2 py-0.5 font-mono text-[10px] uppercase tracking-widest text-muted"
+          >
+            {DURABILITY_LABEL[m.durability]}
+          </span>
+        )}
+        {validity.state === "until" && (
+          <span className="rounded-full border border-border-soft px-2 py-0.5 font-mono text-[10px] tracking-wide text-muted">
+            true until {shortDate(validity.date)}
+          </span>
+        )}
+        {validity.state === "ended" && (
+          <span className="rounded-full border border-border-soft px-2 py-0.5 font-mono text-[10px] tracking-wide text-faint">
+            ended {shortDate(validity.date)}
+          </span>
+        )}
+      </div>
+
+      {showHistory && <FactHistory factId={m.id} />}
+
+      <div className="mt-auto pt-4">
+        <p className="font-mono text-[11px] text-faint">
+          learned {shortDate(m.timestamp)}
+          {m.session_id && (
+            <>
+              {" · "}
+              <Link
+                href={`/reflect?chat=${encodeURIComponent(m.session_id)}`}
+                className="underline-offset-4 hover:text-muted hover:underline"
+              >
+                source chat
+              </Link>
+            </>
+          )}
+        </p>
+        <div className="mt-3 flex flex-wrap items-center gap-4 border-t border-border-soft pt-3">
+          <button type="button" disabled={busy} onClick={() => setEditing((v) => !v)} className={action}>
+            {editing ? "cancel" : "edit"}
+          </button>
+          <button type="button" onClick={() => setShowHistory((v) => !v)} className={action}>
+            {showHistory ? "hide history" : "history"}
+          </button>
+          <button type="button" disabled={busy} onClick={togglePin} className={action}>
+            {m.pinned ? "unpin" : "pin"}
+          </button>
+          <button type="button" disabled={busy} onClick={forget} className={`${action} ml-auto`}>
+            forget
+          </button>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+export default function FactsPage() {
+  const [memories, setMemories] = useState<SemanticMemory[] | null>(null);
+  const [stats, setStats] = useState<MemoryStats | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [reflection, setReflection] = useState<WeeklyReflection | null>(null);
+  const [reflectionOpen, setReflectionOpen] = useState(false);
+  const [pendingChanges, setPendingChanges] = useState(0);
+  const [fadingCount, setFadingCount] = useState(0);
+
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<Filter>("all");
+  const [category, setCategory] = useState("");
+  const [sort, setSort] = useState<Sort>("strongest");
 
   useEffect(() => {
+    // The command palette links here with ?q= to show a search.
+    const q = new URLSearchParams(window.location.search).get("q");
+    // Read after mount: the server render has no URL to read it from.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (q) setQuery(q);
+
     let alive = true;
-    setLoading(true);
-    setError(null);
-    Promise.all([fetchGraph(), fetchFacts()])
-      .catch(() => alive && setError("Couldn't reach Ember's memory. Is the backend running on :8080?"))
-      .finally(() => alive && setLoading(false));
+    Promise.all([getSemanticMemories(), getMemoryStats().catch(() => null)])
+      .then(([mems, st]) => {
+        if (!alive) return;
+        setMemories(mems);
+        setStats(st);
+      })
+      .catch(() => alive && setError("Couldn't reach Ember's memory. Is the backend running?"));
+    // Secondary surfaces: the page works without any of them.
+    getLatestReflection().then((r) => alive && setReflection(r.reflection)).catch(() => {});
+    getRevisions().then((r) => alive && setPendingChanges(r.length)).catch(() => {});
+    getFadingMemories().then((f) => alive && setFadingCount(f.length)).catch(() => {});
     return () => {
       alive = false;
     };
   }, []);
 
+  const categories = useMemo(
+    () => Array.from(new Set((memories ?? []).map((m) => m.category).filter(Boolean))).sort(),
+    [memories]
+  );
+
+  const shown = useMemo(() => {
+    if (!memories) return [];
+    const q = query.trim().toLowerCase();
+    const now = new Date();
+    const list = memories.filter((m) => {
+      if (q && !`${m.fact} ${m.category} ${m.entity}`.toLowerCase().includes(q)) return false;
+      if (category && m.category !== category) return false;
+      if (filter === "pinned") return m.pinned;
+      if (filter === "ended") return validityOf(m, now).state === "ended";
+      if (filter !== "all") return m.durability === filter;
+      return true;
+    });
+    return list.sort((a, b) => {
+      if (sort === "newest") return time(b.timestamp) - time(a.timestamp);
+      if (sort === "oldest") return time(a.timestamp) - time(b.timestamp);
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return (b.confidence ?? 1) - (a.confidence ?? 1);
+    });
+  }, [memories, query, filter, category, sort]);
+
+  function replaceMemory(oldId: string, next: SemanticMemory) {
+    setMemories((prev) => prev && prev.map((m) => (m.id === oldId ? next : m)));
+  }
+
+  function removeMemory(id: string) {
+    setMemories((prev) => prev && prev.filter((m) => m.id !== id));
+  }
+
+  const chip = "rounded-full border px-3 py-1 text-[12px] transition-colors";
+
   return (
-    <main className="mx-auto min-h-screen max-w-6xl px-6 pt-36 pb-32">
-      <Reveal>
-        <p className="font-mono text-xs uppercase tracking-[0.25em] text-ember-amber">
-          Memory core
-        </p>
-        <h1 className="mt-4 font-display text-4xl font-semibold tracking-tight sm:text-6xl">
-          What Ember remembers
-        </h1>
-        <p className="mt-5 max-w-xl text-muted">
-          Every fact Ember has kept, as a graph of connections or a plain list you can prune.
-        </p>
-      </Reveal>
-
-      <div className="mt-10 flex gap-2 border-b border-border-soft">
-        {(["graph", "list"] as const).map((tab) => (
-          <button
-            key={tab}
-            role="tab"
-            aria-selected={activeTab === tab}
-            onClick={() => setActiveTab(tab)}
-            className={`-mb-px border-b-2 px-4 py-2.5 font-mono text-xs uppercase tracking-[0.15em] transition-colors ${
-              activeTab === tab
-                ? "border-ember-amber text-foreground"
-                : "border-transparent text-faint hover:text-muted"
-            }`}
-          >
-            {tab === "graph" ? "Graph view" : "List view"}
-          </button>
-        ))}
-      </div>
-
-      {error && (
-        <div className="mt-8 rounded-2xl border border-ember-red/30 bg-surface p-6 text-sm text-muted">
-          {error}
+    <div>
+      {stats && (
+        <div className="flex flex-wrap gap-2 font-mono text-[11px] text-muted">
+          <span className="rounded-full border border-border-soft px-3 py-1">{stats.semantic_count} facts</span>
+          <span className="rounded-full border border-border-soft px-3 py-1">{stats.procedural_count} workflows</span>
+          {stats.revised_count ? (
+            <span className="rounded-full border border-border-soft px-3 py-1">{stats.revised_count} revised</span>
+          ) : null}
+          {stats.avg_confidence != null && (
+            <span className="rounded-full border border-border-soft px-3 py-1">
+              avg confidence {(stats.avg_confidence * 100).toFixed(0)}%
+            </span>
+          )}
         </div>
       )}
 
-      {!error && loading && (
-        <p className="mt-16 font-mono text-sm text-faint">Gathering embers…</p>
+      {(pendingChanges > 0 || fadingCount > 0) && (
+        <div className="mt-5 grid gap-3 sm:grid-cols-2">
+          {pendingChanges > 0 && (
+            <Link
+              href="/memory/changes"
+              className="rounded-2xl border border-border bg-surface px-5 py-4 transition-colors hover:bg-raised"
+            >
+              <p className="flex items-center gap-2 text-[14px] text-foreground">
+                <span className="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden />
+                {pendingChanges === 1 ? "1 change needs your review" : `${pendingChanges} changes need your review`}
+              </p>
+              <p className="mt-1 text-[13px] text-muted">Ember went with the newer version. Check it got it right.</p>
+            </Link>
+          )}
+          {fadingCount > 0 && (
+            <Link
+              href="/memory/fading"
+              className="rounded-2xl border border-border-soft bg-surface px-5 py-4 transition-colors hover:bg-raised"
+            >
+              <p className="text-[14px] text-foreground">
+                {fadingCount === 1 ? "1 memory is fading" : `${fadingCount} memories are fading`}
+              </p>
+              <p className="mt-1 text-[13px] text-muted">Keep the ones that still matter.</p>
+            </Link>
+          )}
+        </div>
       )}
 
-      {!error && !loading && activeTab === "graph" && (
-        (graphData?.nodes.length ?? 0) === 0 ? (
-          <div className="mt-8 rounded-2xl border border-border-soft bg-surface p-8 text-muted">
-            No memories yet. Head to{" "}
-            <a href="/reflect" className="text-ember-gold underline-offset-4 hover:underline">
-              Reflect
-            </a>{" "}
-            and tell Ember something — it will start remembering what matters.
-          </div>
-        ) : (
-          <div className="mt-8 overflow-hidden rounded-2xl border border-border-soft bg-surface h-[600px]">
-            <ForceGraph2D
-              graphData={graphData as GraphData}
-              backgroundColor="transparent"
-              nodeAutoColorBy="group"
-              nodeLabel="label"
-              linkDirectionalParticles={2}
-              linkDirectionalParticleSpeed={(d: any) => d.value * 0.01}
-            />
-          </div>
-        )
-      )}
-
-      {!error && !loading && activeTab === "list" && (
-        facts.length === 0 ? (
-          <div className="mt-8 rounded-2xl border border-border-soft bg-surface p-8 text-muted">
-            No memories yet. Head to{" "}
-            <a href="/reflect" className="text-ember-gold underline-offset-4 hover:underline">
-              Reflect
-            </a>{" "}
-            and tell Ember something — it will start remembering what matters.
-          </div>
-        ) : (
-          <div className="mt-8 overflow-hidden rounded-2xl border border-border-soft bg-surface">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-raised text-faint">
-                  <tr>
-                    <th className="px-6 py-4 font-mono text-[11px] uppercase tracking-widest font-medium">Fact</th>
-                    <th className="px-6 py-4 font-mono text-[11px] uppercase tracking-widest font-medium">Category</th>
-                    <th className="px-6 py-4 font-mono text-[11px] uppercase tracking-widest font-medium">Strength</th>
-                    <th className="px-6 py-4 font-mono text-[11px] uppercase tracking-widest font-medium">Last accessed</th>
-                    <th className="px-6 py-4 font-mono text-[11px] uppercase tracking-widest font-medium">
-                      <span className="sr-only">Actions</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border-soft">
-                  {facts.map((fact: any) => (
-                    <tr key={fact.id} className="transition-colors hover:bg-raised/60">
-                      <td className="px-6 py-4 text-foreground">{fact.fact}</td>
-                      <td className="px-6 py-4">
-                        <span className="rounded-full border border-border-soft px-2 py-1 font-mono text-[11px] text-muted">
-                          {fact.category}
-                        </span>
-                      </td>
-                      <td className="px-6 py-4">
-                        <div className="h-1.5 w-24 overflow-hidden rounded-full bg-raised">
-                          <div
-                            className="h-1.5 rounded-full bg-ember-amber"
-                            style={{ width: `${Math.min((fact.strength ?? 1) * 100, 100)}%` }}
-                          />
-                        </div>
-                      </td>
-                      <td className="px-6 py-4 font-mono text-xs text-faint">
-                        {fact.last_accessed ? new Date(fact.last_accessed).toLocaleDateString() : "—"}
-                      </td>
-                      <td className="px-6 py-4">
-                        <button
-                          onClick={() => deleteFact(fact.id)}
-                          className="font-mono text-[11px] uppercase tracking-widest text-faint transition-colors hover:text-foreground"
-                        >
-                          Delete
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+      {reflection && (
+        <div className="mt-5 rounded-2xl border border-border-soft bg-surface p-5">
+          <button
+            type="button"
+            onClick={() => setReflectionOpen((v) => !v)}
+            aria-expanded={reflectionOpen}
+            className="flex w-full items-start justify-between gap-4 text-left"
+          >
+            <div className="min-w-0">
+              <p className="font-mono text-[11px] uppercase tracking-[0.25em] text-faint">This week</p>
+              <p
+                className={`mt-2 max-w-3xl text-[15px] leading-relaxed text-foreground ${
+                  reflectionOpen ? "" : "truncate"
+                }`}
+              >
+                {reflection.summary}
+              </p>
             </div>
-          </div>
-        )
+            <span className="shrink-0 font-mono text-[11px] uppercase tracking-widest text-faint">
+              {reflectionOpen ? "less" : "more"}
+            </span>
+          </button>
+        </div>
       )}
-    </main>
+
+      {/* Toolbar */}
+      <div className="mt-8 flex flex-col gap-3 lg:flex-row lg:items-center">
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search memories"
+          aria-label="Search memories"
+          className="w-full rounded-xl border border-border-soft bg-surface px-4 py-2.5 text-[14px] text-foreground placeholder:text-faint focus:outline-none focus:ring-1 focus:ring-foreground/30 lg:max-w-xs"
+        />
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter">
+          {FILTERS.map((f) => (
+            <button
+              key={f.key}
+              type="button"
+              aria-pressed={filter === f.key}
+              onClick={() => setFilter(f.key)}
+              className={`${chip} ${
+                filter === f.key
+                  ? "border-foreground bg-foreground text-void"
+                  : "border-border-soft text-muted hover:text-foreground"
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+        <div className="flex gap-2 lg:ml-auto">
+          {categories.length > 1 && (
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              aria-label="Category"
+              className="rounded-xl border border-border-soft bg-surface px-3 py-2 text-[13px] text-muted focus:outline-none"
+            >
+              <option value="">All categories</option>
+              {categories.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          )}
+          <select
+            value={sort}
+            onChange={(e) => setSort(e.target.value as Sort)}
+            aria-label="Sort"
+            className="rounded-xl border border-border-soft bg-surface px-3 py-2 text-[13px] text-muted focus:outline-none"
+          >
+            <option value="strongest">Strongest first</option>
+            <option value="newest">Newest first</option>
+            <option value="oldest">Oldest first</option>
+          </select>
+        </div>
+      </div>
+
+      {error && (
+        <div className="mt-8 rounded-2xl border border-border bg-surface p-6 text-sm text-muted">{error}</div>
+      )}
+
+      {!error && memories === null && (
+        <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-busy="true" aria-label="Loading memories">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <div key={i} className="h-44 rounded-2xl border border-border-soft bg-surface" />
+          ))}
+        </div>
+      )}
+
+      {!error && memories?.length === 0 && (
+        <div className="mt-8 rounded-2xl border border-border-soft bg-surface p-8 text-muted">
+          No memories yet.{" "}
+          <Link href="/reflect" className="text-foreground underline-offset-4 hover:underline">
+            Start a chat
+          </Link>{" "}
+          and tell Ember something. It keeps what matters.
+        </div>
+      )}
+
+      {memories && memories.length > 0 && (
+        <>
+          <p className="mt-6 font-mono text-[11px] text-faint">
+            {shown.length === memories.length ? `${memories.length} memories` : `${shown.length} of ${memories.length} memories`}
+          </p>
+          {shown.length === 0 ? (
+            <p className="mt-6 text-[14px] text-muted">Nothing matches. Try another search or filter.</p>
+          ) : (
+            <div className="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {shown.map((m) => (
+                <FactCard key={m.id} m={m} onChanged={replaceMemory} onRemoved={removeMemory} />
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </div>
   );
 }

@@ -125,6 +125,9 @@ export async function importUserData(file: File): Promise<ImportSummary> {
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
+/** How long a fact is expected to stay true, as the extractor judged it. */
+export type Durability = "stable" | "slow" | "transient";
+
 export type SemanticMemory = {
   id: string;
   timestamp: string | null;
@@ -133,6 +136,12 @@ export type SemanticMemory = {
   category: string;
   entity: string;
   pinned: boolean;
+  durability?: Durability | null;
+  /** When a transient fact stops being true (ISO), if Ember knows. */
+  valid_until?: string | null;
+  /** The phrase the end date was read from, e.g. "until 18 January". */
+  valid_until_hint?: string | null;
+  session_id?: string | null;
 };
 
 export type EpisodicMemory = {
@@ -272,6 +281,11 @@ export type FactVersion = {
 export type Revision = { current: FactVersion; previous: FactVersion };
 
 export const getRevisions = () => getJSON<Revision[]>("/memory/revisions");
+
+/** Every belief that replaced an earlier one, newest first, reviewed or not. */
+export type BeliefChange = Revision & { pending_review: boolean };
+export const getBeliefChanges = (limit = 100) =>
+  getJSON<BeliefChange[]>(`/memory/changes?limit=${limit}`);
 
 /** Every version of one belief, oldest first. */
 export const getFactHistory = (id: string) =>
@@ -501,7 +515,8 @@ export const getWorkspaceFile = (threadId: string, path: string) =>
     `/code/file?thread_id=${encodeURIComponent(threadId)}&path=${encodeURIComponent(path)}`
   );
 
-export type ModelKey = "nemotron" | "chat" | "lite";
+/** A model registry key. The list comes from the backend, so it isn't fixed here. */
+export type ModelKey = string;
 
 export type ModelInfo = {
   key: ModelKey;
@@ -509,10 +524,19 @@ export type ModelInfo = {
   ability: string;
   description: string;
   kind: "chat" | "image";
+  /** The model a new chat starts on, unless the user picked another. */
+  default?: boolean;
 };
 
 /** The models Ember can use, with each one's special ability (source of truth). */
 export const getModels = () => getJSON<ModelInfo[]>("/models");
+
+/** The model to start on: the user's saved choice while it is still offered,
+ * else the backend's default, else the first one listed. */
+export function chooseModel(models: ModelInfo[], preferred?: string | null): ModelKey {
+  if (preferred && models.some((m) => m.key === preferred)) return preferred;
+  return (models.find((m) => m.default) ?? models[0])?.key ?? "";
+}
 
 // ---------------------------------------------------------------------------
 // Token usage  (task: how many tokens each model has generated)

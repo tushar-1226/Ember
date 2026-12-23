@@ -329,7 +329,7 @@ export default function FlowerDashboardPage() {
 
   return (
     <>
-      <main className="relative min-h-screen pb-32 pt-24">
+      <main className="relative min-h-screen pb-32 pt-14 md:pt-0">
         {/* Header - Full Width */}
       <section className="px-6 py-8 md:px-12 lg:px-16 w-full border-b border-border-soft bg-surface/30">
         <div className="w-full">
