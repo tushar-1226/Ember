@@ -66,6 +66,10 @@ class SemanticFact(Base):
     # (valid_until_hint, kept for audit) by agent/memory.py resolve_valid_until.
     valid_until = Column(DateTime, nullable=True)
     valid_until_hint = Column(String, nullable=True)
+    # Who or what `entity` is: "user" (the user themself), "person" (someone
+    # else, by the name the user uses) or "other". NULL for facts stored
+    # before it; /people/scan classifies those once on request.
+    entity_type = Column(String, nullable=True, index=True)
 
 class ProceduralWorkflow(Base):
     __tablename__ = "procedural_workflows"
@@ -92,6 +96,16 @@ class TokenUsage(Base):
     model_key = Column(String, index=True)
     tokens_in = Column(Float)
     tokens_out = Column(Float)
+
+class PrivacySettings(Base):
+    """What a user has told Ember not to learn. Enforced by the extractor."""
+    __tablename__ = "privacy_settings"
+    user_id = Column(String, primary_key=True, index=True)
+    # While paused, nothing new is learned from chat; retrieval still works.
+    memory_paused = Column(Boolean, default=False)
+    # Topics never to remember, as a JSON list of short phrases.
+    blocked_topics = Column(Text, default="[]")
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 class UserProfile(Base):
     __tablename__ = "user_profile"
@@ -341,6 +355,8 @@ def _add_new_columns():
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS durability VARCHAR"))
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS valid_until TIMESTAMP"))
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS valid_until_hint VARCHAR"))
+        conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS entity_type VARCHAR"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_semantic_facts_entity_type ON semantic_facts (entity_type)"))
 
 
 # Tables holding a vector column sized by EMBED_DIM.

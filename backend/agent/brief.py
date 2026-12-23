@@ -28,6 +28,7 @@ from database import (
 )
 from agent.memory import FADING_THRESHOLD, TRANSIENT_DEFAULT_WINDOW_DAYS
 from agent.open_loops import _serialize as serialize_loop
+from agent.people import upcoming_birthdays
 
 # How far ahead "coming up" looks, and how far back "just ended" and "learned" look.
 WEEK_DAYS = 7
@@ -155,8 +156,12 @@ def build_brief(user_id: str, now: Optional[datetime] = None, tz_offset_minutes:
             .first()
         )
 
+        # Judged on the user's local date, so a birthday is "today" on their today.
+        birthdays = upcoming_birthdays(user_id, local_now, days=WEEK_DAYS)
+
         return {
             "generated_at": _utc(now),
+            "birthdays": birthdays,
             "local_date": local_now.date().isoformat(),
             "commitments": {
                 "overdue": [serialize_loop(l, now) for l in overdue],

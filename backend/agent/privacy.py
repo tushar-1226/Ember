@@ -1,0 +1,229 @@
+"""
+Privacy controls: what Ember keeps, where it is processed, and what it must
+not learn.
+
+Two controls are enforced by the extractor (agent/extractor.py):
+  memory_paused   nothing new is learned from chat while it's on; Ember can
+                  still use what it already knows.
+  blocked_topics  short phrases Ember must never remember. The extractor is
+                  told about them, and anything it returns that still
+                  mentions one is dropped before storage, so a model that
+                  ignores the instruction can't store it anyway.
+
+Forgetting a topic deletes every fact (current and past versions), workflow
+and commitment that mentions it, with their embeddings.
+"""
+
+import json
+import os
+import re
+from typing import Any, Dict, Iterable, List
+from urllib.parse import urlparse
+
+from database import (
+    SessionLocal,
+    ApiKey,
+    ChatMessage,
+    ChatSession,
+    MemoryEmbedding,
+    OpenLoop,
+    PrivacySettings,
+    ProceduralWorkflow,
+    SemanticFact,
+    UploadedFile,
+    UserConnection,
+)
+
+MAX_TOPICS = 50
+MAX_TOPIC_LEN = 60
+
+
+def clean_topics(topics: Iterable[str]) -> List[str]:
+    """Trimmed, de-duplicated (case-insensitively), length-capped topics."""
+    seen, out = set(), []
+    for t in topics:
+        t = " ".join(str(t or "").split())[:MAX_TOPIC_LEN]
+        if t and t.lower() not in seen:
+            seen.add(t.lower())
+            out.append(t)
+    return out[:MAX_TOPICS]
+
+
+def get_settings(user_id: str) -> Dict[str, Any]:
+    with SessionLocal() as db:
+        row = db.query(PrivacySettings).filter(PrivacySettings.user_id == user_id).first()
+        if not row:
+            return {"memory_paused": False, "blocked_topics": []}
+        try:
+            topics = json.loads(row.blocked_topics or "[]")
+        except ValueError:
+            topics = []
+        return {"memory_paused": bool(row.memory_paused), "blocked_topics": clean_topics(topics)}
+
+
+def save_settings(user_id: str, memory_paused=None, blocked_topics=None) -> Dict[str, Any]:
+    with SessionLocal() as db:
+        row = db.query(PrivacySettings).filter(PrivacySettings.user_id == user_id).first()
+        if not row:
+            row = PrivacySettings(user_id=user_id, memory_paused=False, blocked_topics="[]")
+            db.add(row)
+        if memory_paused is not None:
+            row.memory_paused = bool(memory_paused)
+        if blocked_topics is not None:
+            row.blocked_topics = json.dumps(clean_topics(blocked_topics))
+        db.commit()
+    return get_settings(user_id)
+
+
+def _pattern(topic: str) -> re.Pattern:
+    # Whole words, any spacing, any case: "my ex" matches "My  ex" but not "mexico".
+    words = [re.escape(w) for w in topic.split()]
+    return re.compile(r"(?<!\w)" + r"\s+".join(words) + r"(?!\w)", re.IGNORECASE)
+
+
+def mentions(text: str, topics: Iterable[str]) -> bool:
+    """Whether `text` mentions any of `topics` as whole words."""
+    return any(_pattern(t).search(text or "") for t in topics if t.strip())
+
+
+def topic_matches(user_id: str, topic: str) -> Dict[str, List[Dict[str, Any]]]:
+    """Everything stored for this user that mentions `topic`."""
+    topic = " ".join((topic or "").split())
+    if not topic:
+        return {"facts": [], "workflows": [], "commitments": []}
+    pat = _pattern(topic)
+    with SessionLocal() as db:
+        facts = [
+            {"id": f.id, "text": f.fact, "status": f.status or "active"}
+            for f in db.query(SemanticFact).filter(SemanticFact.user_id == user_id).all()
+            if pat.search(f.fact or "") or pat.search(f.entity or "")
+        ]
+        workflows = [
+            {"id": w.id, "text": w.name}
+            for w in db.query(ProceduralWorkflow).filter(ProceduralWorkflow.user_id == user_id).all()
+            if pat.search(" ".join([w.name or "", w.description or "", " ".join(w.steps or [])]))
+        ]
+        commitments = [
+            {"id": l.id, "text": l.description, "status": l.status}
+            for l in db.query(OpenLoop).filter(OpenLoop.user_id == user_id).all()
+            if pat.search(l.description or "")
+        ]
+    return {"facts": facts, "workflows": workflows, "commitments": commitments}
+
+
+def forget_topic(user_id: str, topic: str) -> Dict[str, int]:
+    """Delete everything `topic_matches` finds, with the facts' and workflows'
+    embeddings. Chat transcripts are left alone: deleting a chat is a separate,
+    explicit action."""
+    found = topic_matches(user_id, topic)
+    fact_ids = [f["id"] for f in found["facts"]]
+    workflow_ids = [w["id"] for w in found["workflows"]]
+    loop_ids = [c["id"] for c in found["commitments"]]
+    with SessionLocal() as db:
+        memory_ids = fact_ids + workflow_ids
+        if memory_ids:
+            db.query(MemoryEmbedding).filter(
+                MemoryEmbedding.user_id == user_id, MemoryEmbedding.memory_id.in_(memory_ids)
+            ).delete(synchronize_session=False)
+        if fact_ids:
+            db.query(SemanticFact).filter(
+                SemanticFact.user_id == user_id, SemanticFact.id.in_(fact_ids)
+            ).delete(synchronize_session=False)
+        if workflow_ids:
+            db.query(ProceduralWorkflow).filter(
+                ProceduralWorkflow.user_id == user_id, ProceduralWorkflow.id.in_(workflow_ids)
+            ).delete(synchronize_session=False)
+        if loop_ids:
+            db.query(OpenLoop).filter(OpenLoop.user_id == user_id, OpenLoop.id.in_(loop_ids)).delete(
+                synchronize_session=False
+            )
+        db.commit()
+    return {"facts": len(fact_ids), "workflows": len(workflow_ids), "commitments": len(loop_ids)}
+
+
+def _host(url: str) -> str:
+    return urlparse(url).hostname or url
+
+
+def _where(url: str) -> str:
+    host = _host(url)
+    return "on this server" if host in {"localhost", "127.0.0.1", "::1"} else host
+
+
+def processing() -> List[Dict[str, str]]:
+    """Where a message's content goes, described from the live configuration."""
+    import embeddings
+    from agent.models import BACKGROUND_MODEL_KEY, DEFAULT_MODEL_KEY, get_model
+
+    chat = get_model(DEFAULT_MODEL_KEY)
+    background = get_model(BACKGROUND_MODEL_KEY)
+    out = [
+        {
+            "what": "Replies",
+            "detail": f"Your message and the memories relevant to it go to {chat['model']} at {_host(chat['base_url'])}.",
+        },
+        {
+            "what": "Learning",
+            "detail": (
+                f"After each message, {background['model']} at {_host(background['base_url'])} reads it to pick out "
+                "facts, commitments and changes."
+            ),
+        },
+    ]
+    if embeddings.EMBED_PROVIDER == "ollama":
+        where = _where(embeddings.OLLAMA_URL)
+        out.append({
+            "what": "Search",
+            "detail": f"Memories are turned into search vectors by {embeddings.EMBED_MODEL}, {where}.",
+        })
+    else:
+        out.append({
+            "what": "Search",
+            "detail": f"Memories are turned into search vectors by {embeddings.EMBED_MODEL} at {_host(embeddings.NIM_BASE_URL)}.",
+        })
+    if os.getenv("SERPER_API_KEY"):
+        out.append({
+            "what": "Web search",
+            "detail": "When web search is on, the search query Ember writes is sent to Serper (Google results).",
+        })
+    out.append({
+        "what": "Storage",
+        "detail": "Chats, memories and files are stored in this Ember server's own database.",
+    })
+    return out
+
+
+def summary(user_id: str) -> Dict[str, Any]:
+    """What is stored for this user, how it is processed, and their settings."""
+    with SessionLocal() as db:
+        facts = db.query(SemanticFact).filter(SemanticFact.user_id == user_id)
+        sessions = db.query(ChatSession.id).filter(ChatSession.user_id == user_id)
+        oldest = (
+            db.query(SemanticFact.created_at)
+            .filter(SemanticFact.user_id == user_id, SemanticFact.created_at.isnot(None))
+            .order_by(SemanticFact.created_at.asc())
+            .first()
+        )
+        counts = {
+            "facts": facts.filter(SemanticFact.status != "superseded").count(),
+            "past_versions": facts.filter(SemanticFact.status == "superseded").count(),
+            "people": len({
+                (e or "").strip().lower()
+                for (e,) in db.query(SemanticFact.entity)
+                .filter(SemanticFact.user_id == user_id, SemanticFact.entity_type == "person")
+                .all()
+            }),
+            "workflows": db.query(ProceduralWorkflow).filter(ProceduralWorkflow.user_id == user_id).count(),
+            "commitments": db.query(OpenLoop).filter(OpenLoop.user_id == user_id).count(),
+            "chats": sessions.count(),
+            "messages": db.query(ChatMessage).filter(ChatMessage.session_id.in_(sessions.subquery().select())).count(),
+            "files": db.query(UploadedFile).filter(UploadedFile.user_id == user_id).count(),
+            "integrations": db.query(UserConnection).filter(UserConnection.user_id == user_id).count(),
+            "api_keys": db.query(ApiKey).filter(ApiKey.user_id == user_id, ApiKey.revoked_at.is_(None)).count(),
+        }
+    return {
+        "counts": counts,
+        "oldest_memory": oldest[0].isoformat() + "Z" if oldest else None,
+        "processing": processing(),
+        "settings": get_settings(user_id),
+    }

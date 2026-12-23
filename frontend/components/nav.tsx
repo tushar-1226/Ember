@@ -26,6 +26,8 @@ export function Nav() {
     pathname?.startsWith("/memory") ||
     pathname?.startsWith("/today") ||
     pathname?.startsWith("/commitments") ||
+    pathname?.startsWith("/people") ||
+    pathname?.startsWith("/privacy") ||
     pathname?.startsWith("/flower/dashboard") ||
     pathname?.startsWith("/projects") ||
     pathname?.startsWith("/code")

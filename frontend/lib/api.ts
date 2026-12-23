@@ -451,6 +451,7 @@ export type BriefFact = { id: string; fact: string; ends_at: string; hint: strin
 
 export type DailyBrief = {
   generated_at: string;
+  birthdays: { key: string; name: string; date: string; days_until: number }[];
   local_date: string;
   commitments: {
     overdue: OpenLoop[];
@@ -473,6 +474,87 @@ export type DailyBrief = {
 
 /** The brief for the user's local today (the browser's timezone is sent along). */
 export const getBrief = () => getJSON<DailyBrief>(`/brief?tz=${new Date().getTimezoneOffset()}`);
+
+/** JSON request with a method, throwing the backend's own message on failure. */
+async function sendJSON<T>(path: string, method: "PUT" | "PATCH" | "POST" | "DELETE", body?: unknown): Promise<T> {
+  const res = await authFetch(path, {
+    method,
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const detail = await res.json().catch(() => null);
+    throw new Error(detail?.detail || `${method} ${path} failed: ${res.status}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+// ---------------------------------------------------------------------------
+// Privacy Center  (task: what Ember keeps, where it goes, what it must not learn)
+// ---------------------------------------------------------------------------
+export type PrivacySettings = { memory_paused: boolean; blocked_topics: string[] };
+
+export type PrivacySummary = {
+  counts: {
+    facts: number;
+    past_versions: number;
+    people: number;
+    workflows: number;
+    commitments: number;
+    chats: number;
+    messages: number;
+    files: number;
+    integrations: number;
+    api_keys: number;
+  };
+  oldest_memory: string | null;
+  processing: { what: string; detail: string }[];
+  settings: PrivacySettings;
+};
+
+export type TopicMatches = {
+  facts: { id: string; text: string; status: string }[];
+  workflows: { id: string; text: string }[];
+  commitments: { id: string; text: string; status: string }[];
+};
+
+export const getPrivacy = () => getJSON<PrivacySummary>("/privacy");
+export const savePrivacySettings = (update: Partial<PrivacySettings>) =>
+  sendJSON<PrivacySettings>("/privacy/settings", "PUT", update);
+export const getTopicMatches = (topic: string) =>
+  getJSON<TopicMatches>(`/privacy/topic?q=${encodeURIComponent(topic)}`);
+export const forgetTopic = (topic: string) =>
+  sendJSON<{ facts: number; workflows: number; commitments: number }>("/privacy/forget-topic", "POST", { topic });
+
+// ---------------------------------------------------------------------------
+// People  (task: the others in the user's life, as Ember has heard about them)
+// ---------------------------------------------------------------------------
+export type PersonSummary = {
+  key: string;
+  name: string;
+  relation: string | null;
+  fact_count: number;
+  facts_preview: string[];
+  birthday: { month: number; day: number; next: string; days_until: number } | null;
+  open_commitments: { id: string; description: string }[];
+  last_mentioned: string | null;
+  days_since_mentioned: number | null;
+  drifting: boolean;
+};
+
+export type PersonDetail = PersonSummary & {
+  facts: { id: string; fact: string; category: string; learned: string | null; session_id: string | null; pinned: boolean }[];
+  mentions: { session_id: string; timestamp: string | null; text: string }[];
+};
+
+export const getPeople = () => getJSON<{ people: PersonSummary[]; unclassified: number }>("/people");
+export const getPerson = (key: string) => getJSON<PersonDetail>(`/people/${encodeURIComponent(key)}`);
+export const scanPeople = () =>
+  sendJSON<{ user: number; person: number; other: number }>("/people/scan", "POST");
+export const renamePerson = (key: string, name: string) =>
+  sendJSON<{ status: string; key: string }>(`/people/${encodeURIComponent(key)}`, "PATCH", { name });
+export const forgetPerson = (key: string) =>
+  sendJSON<{ status: string; deleted: number }>(`/people/${encodeURIComponent(key)}`, "DELETE");
 
 export type WeeklyReflection = {
   id: string;

@@ -322,12 +322,13 @@ class MemoryStore:
                     "valid_until": f.valid_until.isoformat() if f.valid_until else None,
                     "valid_until_hint": f.valid_until_hint,
                     "session_id": f.session_id,
+                    "entity_type": f.entity_type,
                 }
                 for f in facts
             ]
 
     @staticmethod
-    def add_semantic(fact: str, category: str, entity: str, user_id: str, confidence: float = 1.0, session_id: Optional[str] = None, durability: Optional[str] = None, valid_until_hint: Optional[str] = None) -> Optional[str]:
+    def add_semantic(fact: str, category: str, entity: str, user_id: str, confidence: float = 1.0, session_id: Optional[str] = None, durability: Optional[str] = None, valid_until_hint: Optional[str] = None, entity_type: Optional[str] = None) -> Optional[str]:
         """Store a semantic fact. Returns the new fact's id, or None when the
         fact was a duplicate and merely reinforced an existing row — callers use
         that to tell "newly learned" from "heard again"."""
@@ -363,6 +364,8 @@ class MemoryStore:
                 if valid_until and not existing.valid_until:
                     existing.valid_until = valid_until
                     existing.valid_until_hint = valid_until_hint
+                if entity_type and not existing.entity_type:
+                    existing.entity_type = entity_type
                 db.commit()
                 return None
 
@@ -374,6 +377,7 @@ class MemoryStore:
                 fact=fact,
                 category=category,
                 entity=entity,
+                entity_type=entity_type,
                 durability=durability,
                 valid_until=valid_until,
                 valid_until_hint=valid_until_hint,

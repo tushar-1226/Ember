@@ -7,7 +7,8 @@ from agent.memory import MemoryStore, DURABILITY_RUBRIC, VALIDITY_RUBRIC
 class SemanticExtraction(BaseModel):
     fact: str = Field(description="The extracted fact or user preference.")
     category: str = Field(description="Category of the fact (e.g., 'preference', 'personal', 'environment').")
-    entity: str = Field(description="The main entity the fact is about (e.g., 'User', 'Project').")
+    entity: str = Field(description="Who or what the fact is about: 'User' for the user; another person's name as the user calls them ('Riya', 'Mom'); else the thing's name.")
+    entity_type: str = Field(description="'user', 'person' or 'other'.", default="")
     durability: str = Field(description="How long the fact stays true: 'stable', 'slow' or 'transient'.", default="")
     valid_until_hint: str = Field(description="For a transient fact, the user's words for when it stops being true.", default="")
 
@@ -31,16 +32,40 @@ class MemoryExtractionResult(BaseModel):
     commitments: List[CommitmentExtraction] = Field(description="Things the user said they intend to do.", default_factory=list)
     user_profile: UserProfileExtraction = Field(description="Assessment of the user's conversational profile.", default_factory=UserProfileExtraction)
 
+ENTITY_RUBRIC = (
+    "For each semantic fact, entity is who or what it is about: \"User\" when it is about the user; "
+    "for another person, their name as the user refers to them ('Riya', 'Mom', 'my manager Arjun' -> 'Arjun'), "
+    "including facts about their relationship to the user ('Riya is the user's sister' -> 'Riya'); otherwise the "
+    "name of the place, project, pet or thing. entity_type is \"user\", \"person\" or \"other\" to match."
+)
+
+ENTITY_TYPES = {"user", "person", "other"}
+
+
 async def extract_memories_background(message: str, user_id: str, thread_id: str = None):
     """
     Background task to extract memories from a user message and store them in the database.
     `thread_id` (the chat session this message came from) is stashed on each
     extracted fact/workflow so the frontend can ask "what got noticed from
     *this* conversation" instead of guessing from timestamps.
+
+    Honors the user's privacy settings (agent/privacy.py): nothing is learned
+    while memory is paused, and nothing mentioning a blocked topic is stored,
+    whatever the model returns.
     """
     try:
+        from agent.privacy import get_settings, mentions
+        privacy = get_settings(user_id)
+        if privacy["memory_paused"]:
+            return
+        blocked = privacy["blocked_topics"]
+
         from agent.models import background_llm
         llm = background_llm(temperature=0.0)
+        privacy_rule = (
+            " The user has asked you never to remember anything about these topics; extract nothing that "
+            "mentions them: " + "; ".join(blocked) + "." if blocked else ""
+        )
         
         system_msg = SystemMessage(
             content=(
@@ -57,9 +82,9 @@ async def extract_memories_background(message: str, user_id: str, thread_id: str
                 "anything a third party is doing. When unsure, leave it out — a missed commitment costs "
                 "nothing, an invented one is an unwanted reminder. "
                 "For due_hint, copy the user's own timing words ('Friday', 'this week', 'tomorrow'); use \"\" if they gave none. "
-                "For each semantic fact, " + DURABILITY_RUBRIC + " " + VALIDITY_RUBRIC + " "
+                "For each semantic fact, " + DURABILITY_RUBRIC + " " + VALIDITY_RUBRIC + " " + ENTITY_RUBRIC + privacy_rule + " "
                 "Output ONLY a valid JSON object matching this schema exactly (do not wrap in markdown): "
-                '{"semantic_facts": [{"fact": "str", "category": "str", "entity": "str", "durability": "stable|slow|transient", "valid_until_hint": "str"}], "procedural_workflows": [{"name": "str", "description": "str", "steps": ["str"]}], "commitments": [{"description": "str", "due_hint": "str"}], "user_profile": {"preferred_language": "str", "asking_tone": "str", "user_style": "str"}}'
+                '{"semantic_facts": [{"fact": "str", "category": "str", "entity": "str", "entity_type": "user|person|other", "durability": "stable|slow|transient", "valid_until_hint": "str"}], "procedural_workflows": [{"name": "str", "description": "str", "steps": ["str"]}], "commitments": [{"description": "str", "due_hint": "str"}], "user_profile": {"preferred_language": "str", "asking_tone": "str", "user_style": "str"}}'
             )
         )
         
@@ -77,12 +102,24 @@ async def extract_memories_background(message: str, user_id: str, thread_id: str
         import json
         data = json.loads(raw_output.strip())
         result = MemoryExtractionResult(**data)
+
+        # Belt and braces: drop anything that still mentions a blocked topic.
+        if blocked:
+            result.semantic_facts = [
+                f for f in result.semantic_facts if not mentions(f"{f.fact} {f.entity}", blocked)
+            ]
+            result.procedural_workflows = [
+                w for w in result.procedural_workflows
+                if not mentions(" ".join([w.name, w.description, *w.steps]), blocked)
+            ]
+            result.commitments = [c for c in result.commitments if not mentions(c.description, blocked)]
         
         newly_learned = []
         for fact in result.semantic_facts:
             fact_id = MemoryStore.add_semantic(
                 fact.fact, fact.category, fact.entity, user_id=user_id, session_id=thread_id,
                 durability=fact.durability, valid_until_hint=fact.valid_until_hint,
+                entity_type=fact.entity_type.lower() if fact.entity_type.lower() in ENTITY_TYPES else None,
             )
             # None means it was a duplicate we just reinforced — a fact can't
             # contradict itself, so there is nothing to review.
@@ -102,7 +139,7 @@ async def extract_memories_background(message: str, user_id: str, thread_id: str
                 )
             await detect_closure(message, user_id)
         except Exception as e:
-            print(f"⚠️  Open loop pass failed: {e}")
+            print(f"Open loop pass failed: {e}")
 
         # Belief revision: does anything new contradict what we already believed?
         # Runs after storage so a failure here can never cost us the fact itself.
@@ -111,7 +148,7 @@ async def extract_memories_background(message: str, user_id: str, thread_id: str
                 from agent.contradiction import review_new_facts
                 await review_new_facts(newly_learned, user_id)
             except Exception as e:
-                print(f"⚠️  Belief revision pass failed: {e}")
+                print(f"Belief revision pass failed: {e}")
 
         # Update user profile
         from database import SessionLocal, UserProfile

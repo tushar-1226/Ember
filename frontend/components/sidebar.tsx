@@ -29,6 +29,17 @@ const I = {
       <path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
     </svg>
   ),
+  people: (p: IconProps) => (
+    <svg viewBox="0 0 24 24" fill="none" className={p.className} width="18" height="18">
+      <circle cx="9" cy="8" r="3.5" stroke="currentColor" strokeWidth="1.8" />
+      <path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6.5 6.5 0 0 1 3.5 6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+    </svg>
+  ),
+  privacy: (p: IconProps) => (
+    <svg viewBox="0 0 24 24" fill="none" className={p.className} width="18" height="18">
+      <path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
+    </svg>
+  ),
   chats: (p: IconProps) => (
     <svg viewBox="0 0 24 24" fill="none" className={p.className} width="18" height="18">
       <path d="M21 15a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
@@ -89,10 +100,12 @@ const NAV_ITEMS: NavItem[] = [
   { key: "today", label: "Today", Icon: I.today, href: "/today", match: "/today" },
   { key: "chats", label: "Chats", Icon: I.chats, href: "/reflect", match: "/reflect" },
   { key: "commitments", label: "Commitments", Icon: I.commitments, href: "/commitments", match: "/commitments" },
+  { key: "people", label: "People", Icon: I.people, href: "/people", match: "/people" },
   { key: "memory", label: "Memory", Icon: I.memory, href: "/memory", match: "/memory" },
   { key: "projects", label: "Projects", Icon: I.projects, href: "/projects", match: "/projects" },
   { key: "integrations", label: "Integrations", Icon: I.integrations, href: "/flower/dashboard", match: "/flower" },
   { key: "code", label: "Ember Code", Icon: I.code, href: "/code", match: "/code" },
+  { key: "privacy", label: "Privacy", Icon: I.privacy, href: "/privacy", match: "/privacy" },
 ];
 
 /**

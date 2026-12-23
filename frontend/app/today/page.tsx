@@ -95,6 +95,7 @@ export default function TodayPage() {
     if (c.this_week.length) summary.push(`${c.this_week.length} more this week`);
   }
   if (brief?.ending_soon.length) summary.push(`${brief.ending_soon.length} ending soon`);
+  if (brief?.birthdays.length) summary.push(brief.birthdays.length === 1 ? "a birthday this week" : `${brief.birthdays.length} birthdays this week`);
   if (brief && (brief.review.pending_changes || brief.review.fading)) summary.push("a few memories to review");
 
   return (
@@ -209,6 +210,23 @@ export default function TodayPage() {
 
             <div className="space-y-4">
               <ResurfacingCard />
+
+              {brief.birthdays.length > 0 && (
+                <Card title="Birthdays this week">
+                  <ul className="space-y-2">
+                    {brief.birthdays.map((b) => (
+                      <li key={b.key} className="flex items-baseline justify-between gap-3 text-[14px]">
+                        <Link href={`/people/${encodeURIComponent(b.key)}`} className="text-foreground hover:underline">
+                          {b.name}
+                        </Link>
+                        <span className="shrink-0 font-mono text-[11px] text-muted">
+                          {b.days_until === 0 ? "today" : b.days_until === 1 ? "tomorrow" : `in ${b.days_until} days`}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </Card>
+              )}
 
               {brief.last_chat && (
                 <Card title="Pick up where you left off">

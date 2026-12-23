@@ -1145,6 +1145,100 @@ async def update_loop(loop_id: str, payload: LoopUpdate, user_id: str = Depends(
     return updated
 
 
+# ---- Privacy Center ----
+
+@app.get("/privacy")
+async def privacy_summary(user_id: str = Depends(get_current_user)):
+    """What Ember stores for this user, where it is processed, and their settings."""
+    from agent.privacy import summary
+    return summary(user_id)
+
+
+class PrivacySettingsUpdate(BaseModel):
+    memory_paused: Optional[bool] = None
+    blocked_topics: Optional[list[str]] = None
+
+
+@app.put("/privacy/settings")
+async def update_privacy_settings(payload: PrivacySettingsUpdate, user_id: str = Depends(get_current_user)):
+    """Pause learning, or set the topics Ember must never remember."""
+    from agent.privacy import save_settings
+    return save_settings(user_id, payload.memory_paused, payload.blocked_topics)
+
+
+@app.get("/privacy/topic")
+async def privacy_topic_matches(q: str, user_id: str = Depends(get_current_user)):
+    """Everything stored that mentions a topic: the preview before forgetting it."""
+    from agent.privacy import topic_matches
+    return topic_matches(user_id, q[:60])
+
+
+class ForgetTopicRequest(BaseModel):
+    topic: str
+
+
+@app.post("/privacy/forget-topic")
+async def privacy_forget_topic(payload: ForgetTopicRequest, user_id: str = Depends(get_current_user)):
+    """Delete every fact, workflow and commitment that mentions a topic."""
+    from agent.privacy import forget_topic
+    topic = " ".join(payload.topic.split())[:60]
+    if not topic:
+        raise HTTPException(status_code=400, detail="topic is required.")
+    return forget_topic(user_id, topic)
+
+
+# ---- People ----
+
+@app.get("/people")
+async def people_list(user_id: str = Depends(get_current_user)):
+    """The people Ember has heard about, most recently mentioned first."""
+    from agent.people import list_people, unclassified
+    return {"people": list_people(user_id), "unclassified": len(unclassified(user_id))}
+
+
+@app.post("/people/scan")
+async def people_scan(user_id: str = Depends(get_current_user)):
+    """Find the people among memories stored before Ember labelled them (one model call)."""
+    from agent.people import classify_unclassified
+    try:
+        return await classify_unclassified(user_id)
+    except Exception as e:
+        print(f"People scan failed: {e}")
+        raise HTTPException(status_code=502, detail="Couldn't sort older memories right now. Try again later.")
+
+
+@app.get("/people/{key}")
+async def people_detail(key: str, user_id: str = Depends(get_current_user)):
+    from agent.people import person_detail
+    person = person_detail(user_id, key)
+    if not person:
+        raise HTTPException(status_code=404, detail="Person not found.")
+    return person
+
+
+class PersonRename(BaseModel):
+    name: str
+
+
+@app.patch("/people/{key}")
+async def people_rename(key: str, payload: PersonRename, user_id: str = Depends(get_current_user)):
+    """Rename a person; renaming onto someone already known merges the two."""
+    from agent.people import key_of, rename
+    if not rename(user_id, key, payload.name[:80]):
+        raise HTTPException(status_code=404, detail="Person not found.")
+    return {"status": "success", "key": key_of(payload.name)}
+
+
+@app.delete("/people/{key}")
+async def people_forget(key: str, user_id: str = Depends(get_current_user)):
+    """Forget everything Ember knows about this person."""
+    from agent.people import forget
+    deleted = forget(user_id, key)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Person not found.")
+    return {"status": "success", "deleted": deleted}
+
+
 @app.get("/brief")
 async def daily_brief(tz: int = 0, user_id: str = Depends(get_current_user)):
     """Everything worth a look today in one response. `tz` is the browser's

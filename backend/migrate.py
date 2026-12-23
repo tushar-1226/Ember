@@ -74,6 +74,7 @@ commands = [
     # Validity window for transient facts (also added by database.init_db()).
     "ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS valid_until TIMESTAMP;",
     "ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS valid_until_hint VARCHAR;",
+    "ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS entity_type VARCHAR;",
 ]
 
 with engine.connect() as conn:

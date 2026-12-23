@@ -18,10 +18,11 @@ from sqlalchemy.pool import StaticPool
 from fastapi.testclient import TestClient
 
 import database
-from database import Base, OpenLoop, SemanticFact, ChatSession, AmbientEvent, WeeklyReflection
+from database import Base, OpenLoop, SemanticFact, ChatSession, ChatMessage, AmbientEvent, WeeklyReflection
 import main
 import agent.open_loops as loops
 import agent.brief as brief
+import agent.people as people
 from agent.auth import get_current_user
 
 USER = "brief-user"
@@ -43,10 +44,10 @@ def install_db():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(
         bind=engine,
-        tables=[t.__table__ for t in (OpenLoop, SemanticFact, ChatSession, AmbientEvent, WeeklyReflection)],
+        tables=[t.__table__ for t in (OpenLoop, SemanticFact, ChatSession, ChatMessage, AmbientEvent, WeeklyReflection)],
     )
     SessionLocal = sessionmaker(bind=engine)
-    for mod in (database, main, loops, brief):
+    for mod in (database, main, loops, brief, people):
         mod.SessionLocal = SessionLocal
     return SessionLocal
 
