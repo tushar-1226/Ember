@@ -5,7 +5,8 @@ import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import { usePathname, useRouter } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
-import { getChats, type ChatSummary } from "@/lib/api";
+import { getChats, getLoops, type ChatSummary } from "@/lib/api";
+import { dueGroup, LOOPS_CHANGED } from "@/lib/commitments";
 import { CommandPalette, openCommandPalette } from "@/components/command-palette";
 
 /* --- Inline icons (no external icon lib) ------------------------------------ */
@@ -14,6 +15,18 @@ const I = {
   new: (p: IconProps) => (
     <svg viewBox="0 0 24 24" fill="none" className={p.className} width="18" height="18">
       <path d="M12 5v14M5 12h14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  ),
+  today: (p: IconProps) => (
+    <svg viewBox="0 0 24 24" fill="none" className={p.className} width="18" height="18">
+      <circle cx="12" cy="12" r="4" stroke="currentColor" strokeWidth="1.8" />
+      <path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+    </svg>
+  ),
+  commitments: (p: IconProps) => (
+    <svg viewBox="0 0 24 24" fill="none" className={p.className} width="18" height="18">
+      <path d="M9 11l3 3 8-8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
     </svg>
   ),
   chats: (p: IconProps) => (
@@ -73,7 +86,9 @@ const I = {
 type NavItem = { key: string; label: string; Icon: (p: IconProps) => React.ReactElement; href: string; match: string };
 
 const NAV_ITEMS: NavItem[] = [
+  { key: "today", label: "Today", Icon: I.today, href: "/today", match: "/today" },
   { key: "chats", label: "Chats", Icon: I.chats, href: "/reflect", match: "/reflect" },
+  { key: "commitments", label: "Commitments", Icon: I.commitments, href: "/commitments", match: "/commitments" },
   { key: "memory", label: "Memory", Icon: I.memory, href: "/memory", match: "/memory" },
   { key: "projects", label: "Projects", Icon: I.projects, href: "/projects", match: "/projects" },
   { key: "integrations", label: "Integrations", Icon: I.integrations, href: "/flower/dashboard", match: "/flower" },
@@ -112,6 +127,23 @@ export function Sidebar({
     if (chatsProp || status !== "authenticated") return;
     getChats().then(setOwnChats).catch(() => setOwnChats([]));
   }, [chatsProp, status]);
+
+  // Overdue plus due today, shown next to Commitments; any page that changes
+  // a commitment announces it, so the count stays current.
+  const [dueCount, setDueCount] = useState(0);
+  useEffect(() => {
+    if (status !== "authenticated") return;
+    const refresh = () =>
+      getLoops("open")
+        .then((list) => {
+          const now = new Date();
+          setDueCount(list.filter((l) => ["overdue", "today"].includes(dueGroup(l, now))).length);
+        })
+        .catch(() => {});
+    refresh();
+    window.addEventListener(LOOPS_CHANGED, refresh);
+    return () => window.removeEventListener(LOOPS_CHANGED, refresh);
+  }, [status]);
 
   const chats = chatsProp ?? ownChats;
   const newChat = onNewChat ?? (() => router.push("/reflect?new=1"));
@@ -179,7 +211,15 @@ export function Sidebar({
               }`}
             >
               <Icon className={isActive ? "text-void" : "text-faint"} />
-              {label}
+              <span className="flex-1">{label}</span>
+              {key === "commitments" && dueCount > 0 && (
+                <span
+                  className={`rounded-full px-1.5 font-mono text-[10px] ${isActive ? "bg-void/15 text-void" : "bg-raised text-foreground"}`}
+                  aria-label={`${dueCount} due`}
+                >
+                  {dueCount}
+                </span>
+              )}
             </Link>
           );
         })}

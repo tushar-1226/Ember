@@ -414,6 +414,66 @@ export const resolveLoop = (id: string, status: "done" | "dropped") =>
     status,
   });
 
+export type LoopStatusFilter = "open" | "done" | "dropped" | "closed";
+
+/** Commitments by status: open ones most urgent first, closed ones newest first. */
+export const getLoops = (status: LoopStatusFilter = "open") =>
+  getJSON<OpenLoop[]>(`/loops?status=${status}`);
+
+/** Throws with the backend's message, e.g. when a similar commitment is already open (409). */
+async function sendLoop(path: string, method: "POST" | "PATCH", body: unknown): Promise<OpenLoop> {
+  const res = await authFetch(path, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const detail = await res.json().catch(() => null);
+    throw new Error(detail?.detail || `${method} ${path} failed: ${res.status}`);
+  }
+  return res.json() as Promise<OpenLoop>;
+}
+
+/** Add a commitment by hand. `due_at` is an ISO timestamp (UTC). */
+export const createLoop = (description: string, due_at?: string | null) =>
+  sendLoop("/loops", "POST", { description, due_at: due_at ?? null });
+
+export type LoopUpdate = { description?: string; due_at?: string; clear_due?: boolean; reopen?: boolean };
+
+/** Reword, reschedule (snooze), clear the date of, or reopen a commitment. */
+export const updateLoop = (id: string, update: LoopUpdate) =>
+  sendLoop(`/loops/${encodeURIComponent(id)}`, "PATCH", update);
+
+// ---------------------------------------------------------------------------
+// Daily brief  (task: what is worth a look today, in one call)
+// ---------------------------------------------------------------------------
+export type BriefFact = { id: string; fact: string; ends_at: string; hint: string | null; stated: boolean };
+
+export type DailyBrief = {
+  generated_at: string;
+  local_date: string;
+  commitments: {
+    overdue: OpenLoop[];
+    today: OpenLoop[];
+    this_week: OpenLoop[];
+    undated: OpenLoop[];
+    undated_count: number;
+    later_count: number;
+    open_count: number;
+    closed_this_week: number;
+  };
+  ending_soon: BriefFact[];
+  ended_recently: BriefFact[];
+  learned: { count: number; items: { id: string; fact: string; created_at: string | null }[] };
+  review: { pending_changes: number; fading: number };
+  reflection: { summary: string; created_at: string | null } | null;
+  feed: { id: string; provider: string; summary: string; timestamp: string | null }[];
+  last_chat: { id: string; title: string; updated_at: string | null } | null;
+};
+
+/** The brief for the user's local today (the browser's timezone is sent along). */
+export const getBrief = () => getJSON<DailyBrief>(`/brief?tz=${new Date().getTimezoneOffset()}`);
+
 export type WeeklyReflection = {
   id: string;
   week_start: string | null;

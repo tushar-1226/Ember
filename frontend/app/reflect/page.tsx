@@ -8,6 +8,7 @@ import { CustomizePanel } from "@/components/customize-panel";
 import { MessageContent } from "@/components/message-content";
 import { MemoryCitation } from "@/components/memory-citation";
 import { ResurfacingCard } from "@/components/resurfacing-card";
+import { notifyLoopsChanged } from "@/lib/commitments";
 import {
   streamChat,
   getModels,
@@ -257,6 +258,7 @@ export default function ReflectPage() {
     try {
       await resolveLoop(id, status);
       setLoops((prev) => prev.filter((l) => l.id !== id));
+      notifyLoopsChanged();
     } catch {
       // leave it listed so the user can retry
     } finally {
@@ -448,7 +450,10 @@ export default function ReflectPage() {
         pollForNoticedFacts(threadId);
         // The message may have added a commitment or reported finishing one;
         // extraction runs in the background, so give it a moment to land.
-        setTimeout(loadLoops, 4000);
+        setTimeout(() => {
+          loadLoops();
+          notifyLoopsChanged();
+        }, 4000);
       }
     }
   }

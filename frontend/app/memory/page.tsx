@@ -222,10 +222,13 @@ export default function FactsPage() {
 
   useEffect(() => {
     // The command palette links here with ?q= to show a search.
-    const q = new URLSearchParams(window.location.search).get("q");
+    const params = new URLSearchParams(window.location.search);
+    const q = params.get("q");
+    const s = params.get("sort");
     // Read after mount: the server render has no URL to read it from.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (q) setQuery(q);
+    if (s === "newest" || s === "oldest" || s === "strongest") setSort(s);
 
     let alive = true;
     Promise.all([getSemanticMemories(), getMemoryStats().catch(() => null)])

@@ -22,6 +22,8 @@ export function openCommandPalette() {
 type Item = { id: string; group: string; label: string; hint?: string; run: () => void };
 
 const PAGES: { label: string; href: string; hint?: string }[] = [
+  { label: "Today", href: "/today", hint: "daily brief" },
+  { label: "Commitments", href: "/commitments" },
   { label: "Chats", href: "/reflect" },
   { label: "Temporary chat", href: "/reflect?temp=1", hint: "nothing is saved" },
   { label: "Memory: facts", href: "/memory" },

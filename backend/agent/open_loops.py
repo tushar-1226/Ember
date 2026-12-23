@@ -110,9 +110,13 @@ def add_open_loop(
     session_id: Optional[str] = None,
     due_hint: Optional[str] = None,
     stated_at: Optional[datetime] = None,
+    due_at: Optional[datetime] = None,
 ) -> Optional[str]:
     """Record a commitment. Returns its id, or None if it duplicates one that's
-    already open (the extractor sees the same message shape repeatedly)."""
+    already open (the extractor sees the same message shape repeatedly).
+
+    `due_at` is an exact due date (naive UTC), as when the user picks one on the
+    Commitments page; otherwise it is read from `due_hint`."""
     description = (description or "").strip()
     if not description:
         return None
@@ -140,7 +144,7 @@ def add_open_loop(
             session_id=session_id,
             description=description,
             due_hint=due_hint,
-            due_at=resolve_due(due_hint, now),
+            due_at=due_at or resolve_due(due_hint, now),
             status="open",
             stated_at=now,
         ))
@@ -161,6 +165,65 @@ def list_open(user_id: str) -> List[Dict[str, Any]]:
     # Dated ones first, soonest first; undated fall to the back by age.
     serialized.sort(key=lambda l: (l["due_at"] is None, l["due_at"] or l["stated_at"]))
     return serialized
+
+
+LIST_STATUSES = {"open", "done", "dropped", "closed"}
+
+
+def list_loops(user_id: str, status: str = "open", limit: int = 200) -> List[Dict[str, Any]]:
+    """Commitments by status. "open" is list_open's order; "done", "dropped"
+    and "closed" (either) come most recently closed first."""
+    if status == "open":
+        return list_open(user_id)[:limit]
+    wanted = ["done", "dropped"] if status == "closed" else [status]
+    with SessionLocal() as db:
+        loops = (
+            db.query(OpenLoop)
+            .filter(OpenLoop.user_id == user_id, OpenLoop.status.in_(wanted))
+            .order_by(OpenLoop.resolved_at.desc())
+            .limit(limit)
+            .all()
+        )
+        now = datetime.utcnow()
+        return [_serialize(l, now) for l in loops]
+
+
+_UNSET = object()
+
+
+def update_loop(
+    loop_id: str,
+    user_id: str,
+    description: Optional[str] = None,
+    due_at: Any = _UNSET,
+    due_hint: Any = _UNSET,
+    status: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Edit a commitment: reword it, move or clear its due date, or reopen it.
+
+    Moving the due date counts as the user having just seen it, so the agent
+    doesn't raise a commitment the user has deliberately pushed back. Returns
+    the updated loop, or None if it isn't this user's.
+    """
+    with SessionLocal() as db:
+        loop = db.query(OpenLoop).filter(OpenLoop.id == loop_id, OpenLoop.user_id == user_id).first()
+        if not loop:
+            return None
+        now = datetime.utcnow()
+        if description is not None and description.strip():
+            loop.description = description.strip()
+        if due_at is not _UNSET:
+            loop.due_at = due_at
+            loop.last_surfaced_at = now
+            if due_hint is _UNSET:
+                loop.due_hint = None  # the old words no longer describe the date
+        if due_hint is not _UNSET:
+            loop.due_hint = due_hint
+        if status == "open" and loop.status != "open":
+            loop.status = "open"
+            loop.resolved_at = None
+        db.commit()
+        return _serialize(loop, now)
 
 
 def resolve(loop_id: str, status: str, user_id: str) -> bool:
@@ -342,16 +405,22 @@ async def detect_closure(message: str, user_id: str) -> List[str]:
     return closed
 
 
+def _utc(dt: Optional[datetime]) -> Optional[str]:
+    """Naive UTC datetimes out as ISO with a Z, so a browser doesn't read
+    them as local time."""
+    return dt.isoformat() + "Z" if dt else None
+
+
 def _serialize(loop: OpenLoop, now: Optional[datetime] = None) -> Dict[str, Any]:
     now = now or datetime.utcnow()
     return {
         "id": loop.id,
         "description": loop.description,
         "due_hint": loop.due_hint,
-        "due_at": loop.due_at.isoformat() if loop.due_at else None,
+        "due_at": _utc(loop.due_at),
         "overdue": bool(loop.due_at and loop.due_at < now and loop.status == "open"),
         "status": loop.status,
-        "stated_at": loop.stated_at.isoformat() if loop.stated_at else None,
+        "stated_at": _utc(loop.stated_at),
         "session_id": loop.session_id,
-        "resolved_at": loop.resolved_at.isoformat() if loop.resolved_at else None,
+        "resolved_at": _utc(loop.resolved_at),
     }

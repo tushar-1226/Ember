@@ -70,7 +70,12 @@ VALIDITY_RUBRIC = (
     "('next Friday', '18 January', 'this week', 'end of March'); use \"\" when they gave none, and "
     "always \"\" for stable or slow facts."
 )
+
 TRANSIENT_DEFAULT_WINDOW_DAYS = 30
+
+# Below this confidence or strength a memory counts as fading: shown for a
+# deliberate keep or let-go before the decay sweep prunes it.
+FADING_THRESHOLD = 0.3
 
 _MONTHS = {m: i for i, m in enumerate(
     ["january", "february", "march", "april", "may", "june", "july",

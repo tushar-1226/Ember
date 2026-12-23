@@ -19,8 +19,8 @@ from database import init_db, POSTGRES_URL, SessionLocal, TokenUsage, UserProfil
 from sqlalchemy import func, cast, Date
 import uuid
 import re
-from datetime import datetime
-from agent.memory import MemoryStore, get_embedding
+from datetime import datetime, timezone
+from agent.memory import MemoryStore, get_embedding, FADING_THRESHOLD
 from agent.graph import workflow
 from agent.extractor import extract_memories_background
 from agent.consolidation import consolidate_sensory_to_episodic, decay_low_confidence_memories
@@ -1074,10 +1074,83 @@ async def memory_as_of(date: str, user_id: str = Depends(get_current_user)):
 # ---- Open loops: commitments waiting to be closed ----
 
 @app.get("/loops")
-async def list_loops(user_id: str = Depends(get_current_user)):
-    """Everything the user said they'd do and hasn't closed yet, most urgent first."""
-    from agent.open_loops import list_open
-    return list_open(user_id)
+async def list_loops(status: str = "open", limit: int = 200, user_id: str = Depends(get_current_user)):
+    """Commitments by status: "open" (default, most urgent first), or "done",
+    "dropped" or "closed" (either), most recently closed first."""
+    from agent.open_loops import LIST_STATUSES, list_loops as _list
+    if status not in LIST_STATUSES:
+        raise HTTPException(status_code=400, detail=f"status must be one of {sorted(LIST_STATUSES)}.")
+    return _list(user_id, status, max(1, min(limit, 500)))
+
+
+def _parse_utc(value: Optional[str]) -> Optional[datetime]:
+    """An ISO timestamp from the browser, as the naive UTC the database stores."""
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="due_at must be an ISO 8601 timestamp.")
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+class LoopCreate(BaseModel):
+    description: str
+    due_hint: Optional[str] = None
+    due_at: Optional[str] = None  # ISO; wins over due_hint
+
+
+@app.post("/loops", status_code=201)
+async def create_loop(payload: LoopCreate, user_id: str = Depends(get_current_user)):
+    """Add a commitment by hand, rather than waiting for the extractor to hear one."""
+    from agent.open_loops import add_open_loop, list_loops as _list
+    description = payload.description.strip()
+    if not description:
+        raise HTTPException(status_code=400, detail="description is required.")
+    if len(description) > 500:
+        raise HTTPException(status_code=400, detail="description is too long.")
+    loop_id = add_open_loop(
+        description, user_id, due_hint=(payload.due_hint or None), due_at=_parse_utc(payload.due_at)
+    )
+    if not loop_id:
+        raise HTTPException(status_code=409, detail="You already have an open commitment like this.")
+    return next(l for l in _list(user_id, "open") if l["id"] == loop_id)
+
+
+class LoopUpdate(BaseModel):
+    description: Optional[str] = None
+    due_at: Optional[str] = None
+    clear_due: bool = False  # remove the due date entirely
+    reopen: bool = False
+
+
+@app.patch("/loops/{loop_id}")
+async def update_loop(loop_id: str, payload: LoopUpdate, user_id: str = Depends(get_current_user)):
+    """Reword, reschedule (snooze), clear the date of, or reopen a commitment."""
+    from agent.open_loops import update_loop as _update
+    kwargs: dict = {}
+    if payload.description is not None:
+        kwargs["description"] = payload.description[:500]
+    if payload.clear_due:
+        kwargs["due_at"] = None
+    elif payload.due_at is not None:
+        kwargs["due_at"] = _parse_utc(payload.due_at)
+    if payload.reopen:
+        kwargs["status"] = "open"
+    updated = _update(loop_id, user_id, **kwargs)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Open loop not found.")
+    return updated
+
+
+@app.get("/brief")
+async def daily_brief(tz: int = 0, user_id: str = Depends(get_current_user)):
+    """Everything worth a look today in one response. `tz` is the browser's
+    Date.getTimezoneOffset() in minutes, so "today" is the user's today."""
+    from agent.brief import build_brief
+    return build_brief(user_id, tz_offset_minutes=max(-840, min(tz, 840)))
 
 
 class LoopResolution(BaseModel):
@@ -1397,8 +1470,6 @@ async def get_memory_source(fact_id: str, user_id: str = Depends(get_current_use
         ]
         return payload
 
-
-FADING_THRESHOLD = 0.3
 
 @app.get("/memory/fading")
 async def list_fading_memories(user_id: str = Depends(get_current_user)):

@@ -24,6 +24,8 @@ export function Nav() {
     pathname?.startsWith("/reflect") ||
     pathname?.startsWith("/settings") ||
     pathname?.startsWith("/memory") ||
+    pathname?.startsWith("/today") ||
+    pathname?.startsWith("/commitments") ||
     pathname?.startsWith("/flower/dashboard") ||
     pathname?.startsWith("/projects") ||
     pathname?.startsWith("/code")
@@ -85,7 +87,7 @@ export function Nav() {
           {isSignedIn ? (
             <>
               <Link
-                href="/reflect"
+                href="/today"
                 data-cursor="hot"
                 className="hidden rounded-full bg-foreground px-5 py-2.5 text-base font-medium text-void transition-transform hover:scale-[1.03] sm:inline-block"
               >
@@ -154,7 +156,7 @@ export function Nav() {
             {isSignedIn ? (
               <>
                 <Link
-                  href="/reflect"
+                  href="/today"
                   onClick={() => setOpen(false)}
                   className="mt-1 block rounded-xl bg-foreground px-4 py-3 text-center text-sm font-medium text-void shadow-[0_0_15px_rgba(255,255,255,0.1)]"
                 >

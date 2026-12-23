@@ -16,10 +16,10 @@ import { useRouter } from "next/navigation";
  * would turn the login page into an open redirect.
  */
 function safeCallbackUrl(): string {
-  if (typeof window === "undefined") return "/reflect";
+  if (typeof window === "undefined") return "/today";
   const raw = new URLSearchParams(window.location.search).get("callbackUrl");
-  if (!raw) return "/reflect";
-  if (!raw.startsWith("/") || raw.startsWith("//")) return "/reflect";
+  if (!raw) return "/today";
+  if (!raw.startsWith("/") || raw.startsWith("//")) return "/today";
   return raw;
 }
 

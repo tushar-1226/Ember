@@ -3,7 +3,9 @@ import { auth } from "@/auth";
 
 // Routes that require a signed-in session. Everything else (marketing pages,
 // /login, /signup) stays public.
-const PROTECTED_PREFIXES = ["/reflect", "/projects", "/code", "/settings", "/garden", "/memory", "/flower", "/cli"];
+const PROTECTED_PREFIXES = [
+  "/today", "/reflect", "/commitments", "/projects", "/code", "/settings", "/garden", "/memory", "/flower", "/cli",
+];
 
 export default auth((req) => {
   const { pathname } = req.nextUrl;
