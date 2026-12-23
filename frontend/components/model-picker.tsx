@@ -77,7 +77,9 @@ export function ModelPicker({
           }`}
         />
         <span className="text-foreground">{current.label}</span>
-        <span className="hidden text-faint sm:inline">· {current.ability}</span>
+        <span className="hidden text-faint sm:inline">
+          · {current.available === false ? "not responding" : current.ability}
+        </span>
         <svg
           width="12"
           height="12"
@@ -105,16 +107,21 @@ export function ModelPicker({
           >
             {models.slice(0, showAll ? models.length : 3).map((m) => {
               const active = m.key === value;
+              // A model that failed its last health check can't be picked:
+              // it would only sit silent until the reply fell back anyway.
+              const down = m.available === false;
               return (
                 <button
                   key={m.key}
                   type="button"
+                  disabled={down}
+                  title={down ? `${m.label} isn't answering right now` : undefined}
                   onClick={() => {
                     onChange(m.key);
                     setOpen(false);
                   }}
-                  className={`flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
-                    active ? "bg-ember-amber/10" : "hover:bg-surface/70"
+                  className={`flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                    active ? "bg-raised" : "hover:bg-surface/70"
                   }`}
                 >
                   <span
@@ -126,7 +133,7 @@ export function ModelPicker({
                     <span className="flex items-center gap-2">
                       <span className="text-[13px] font-medium text-foreground">{m.label}</span>
                       <span className="rounded-full border border-border-soft px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wide text-faint">
-                        {m.ability}
+                        {down ? "not responding" : m.ability}
                       </span>
                     </span>
                   </span>

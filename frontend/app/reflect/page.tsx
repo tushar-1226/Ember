@@ -28,6 +28,7 @@ import {
   type ChatSummary,
   type UploadedAttachment,
   type UsedMemory,
+  type ModelFallback,
 } from "@/lib/api";
 
 // One line per hour (index = local hour 0–23), tuned to the time of day.
@@ -72,7 +73,7 @@ function dayPartForNow() {
 
 const ACCEPT = ".pdf,.csv,.xlsx,.xls,.png,.jpg,.jpeg,.gif,.webp,image/*";
 
-type Msg = { role: "user" | "assistant"; content: string; usedMemories?: UsedMemory[] };
+type Msg = { role: "user" | "assistant"; content: string; usedMemories?: UsedMemory[]; fallback?: ModelFallback };
 type Att = UploadedAttachment & { previewUrl?: string };
 
 function makeThreadId(prefix = "reflect") {
@@ -166,12 +167,20 @@ export default function ReflectPage() {
 
   useEffect(() => {
     // Start on the saved model while it is still offered, else the backend's default.
+    // The backend checks which models are answering in the background, so the
+    // first list may not know yet; ask again once the check has had time.
+    const applyModels = (list: ModelInfo[]) => {
+      setModels(list);
+      const key = chooseModel(list, localStorage.getItem("ember_default_model"));
+      setDefaultModel(key);
+      setModel((cur) => (cur && list.some((m) => m.key === cur && m.available !== false) ? cur : key));
+    };
     getModels()
       .then((list) => {
-        setModels(list);
-        const key = chooseModel(list, localStorage.getItem("ember_default_model"));
-        setDefaultModel(key);
-        setModel((cur) => (cur && list.some((m) => m.key === cur) ? cur : key));
+        applyModels(list);
+        if (list.some((m) => m.available == null)) {
+          setTimeout(() => getModels().then(applyModels).catch(() => {}), 25_000);
+        }
       })
       .catch(() => setModels([]));
     loadChats();
@@ -420,6 +429,14 @@ export default function ReflectPage() {
             setTool(e.tool_start);
           } else if ("tool_end" in e) {
             setTool(null);
+          } else if ("model_fallback" in e) {
+            setMessages((m) => {
+              const copy = [...m];
+              copy[copy.length - 1] = { ...copy[copy.length - 1], fallback: e.model_fallback };
+              return copy;
+            });
+            // Don't send the next message to the model that just failed.
+            setModel(e.model_fallback.used);
           } else if ("memory_used" in e) {
             setMessages((m) => {
               const copy = [...m];
@@ -563,6 +580,11 @@ export default function ReflectPage() {
                         m.role === "assistant" ? (
                           <>
                             <MessageContent content={m.content} />
+                            {m.fallback && (
+                              <p className="mt-2 font-mono text-[11px] text-faint">
+                                {m.fallback.requested_label} didn&apos;t answer, so {m.fallback.used_label} replied.
+                              </p>
+                            )}
                             {m.usedMemories && m.usedMemories.length > 0 && (
                               <MemoryCitation memories={m.usedMemories} />
                             )}

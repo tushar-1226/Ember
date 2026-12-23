@@ -50,6 +50,10 @@ async def lifespan(app: FastAPI):
     from agent.reflection import weekly_reflection_background_task
     app.state.reflection_task = asyncio.create_task(weekly_reflection_background_task())
 
+    # Find out which chat models are answering before anyone picks one.
+    from agent.model_health import refresh_if_stale
+    refresh_if_stale()
+
     # Initialize async pool and checkpointer
     app.state.pool = AsyncConnectionPool(conninfo=POSTGRES_URL, max_size=20, kwargs={"autocommit": True}, open=False)
     await app.state.pool.open()
@@ -245,6 +249,8 @@ async def list_models():
     """The models Ember can use, with each one's special ability. Source of truth
     for the frontend dropdown so it never drifts out of sync with the backend."""
     from agent.models import list_models as _list
+    from agent.model_health import refresh_if_stale
+    refresh_if_stale()  # in the background; this response uses what's known now
     return _list()
 
 def _assert_owns_thread(db, thread_id: str, user_id: str) -> None:
@@ -744,6 +750,8 @@ def _to_sse(event: dict) -> dict:
         return {"tool_end": event["name"]}
     if kind == "memory_used":
         return {"memory_used": event["memories"]}
+    if kind == "model_fallback":
+        return {"model_fallback": {k: v for k, v in event.items() if k != "type"}}
     if kind == "error":
         return {"error": event["message"]}
     if kind == "done":

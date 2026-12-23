@@ -162,7 +162,11 @@ def model_keys(fallback_only: bool = False) -> List[str]:
 
 def list_models() -> List[Dict[str, Any]]:
     """Public metadata for the frontend dropdown (no keys/params leaked).
-    Retired models are left out; `default` marks the one a new chat starts on."""
+    Retired models are left out; `default` marks the one a new chat starts on;
+    `available` is the last health probe (agent/model_health.py): True, False
+    for a model that isn't answering, or None when it hasn't been checked."""
+    from agent.model_health import status
+
     return [
         {
             "key": key,
@@ -171,6 +175,7 @@ def list_models() -> List[Dict[str, Any]]:
             "description": m["description"],
             "kind": m["kind"],
             "default": key == DEFAULT_MODEL_KEY,
+            "available": status(key),
         }
         for key, m in _REGISTRY.items()
         if not m.get("retired")

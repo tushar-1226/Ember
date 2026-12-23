@@ -640,11 +640,15 @@ export async function uploadFile(
 // ---------------------------------------------------------------------------
 // Chat streaming  (task: talk to Ember)
 // ---------------------------------------------------------------------------
+/** The picked model didn't answer, so another one did. */
+export type ModelFallback = { requested: string; used: string; requested_label: string; used_label: string };
+
 export type ChatStreamEvent =
   | { text: string }
   | { tool_start: string; tool_input?: unknown }
   | { tool_end: string }
   | { memory_used: UsedMemory[] }
+  | { model_fallback: ModelFallback }
   | { done: true; tokens_in?: number; tokens_out?: number }
   | { error: string };
 
@@ -672,15 +676,17 @@ export type ModelInfo = {
   kind: "chat" | "image";
   /** The model a new chat starts on, unless the user picked another. */
   default?: boolean;
+  /** Last health check: false when the model isn't answering, null if unchecked. */
+  available?: boolean | null;
 };
 
 /** The models Ember can use, with each one's special ability (source of truth). */
 export const getModels = () => getJSON<ModelInfo[]>("/models");
 
-/** The model to start on: the user's saved choice while it is still offered,
- * else the backend's default, else the first one listed. */
+/** The model to start on: the user's saved choice while it is still offered
+ * and answering, else the backend's default, else the first one listed. */
 export function chooseModel(models: ModelInfo[], preferred?: string | null): ModelKey {
-  if (preferred && models.some((m) => m.key === preferred)) return preferred;
+  if (preferred && models.some((m) => m.key === preferred && m.available !== false)) return preferred;
   return (models.find((m) => m.default) ?? models[0])?.key ?? "";
 }
 

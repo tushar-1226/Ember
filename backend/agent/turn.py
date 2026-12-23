@@ -16,6 +16,8 @@ Events yielded (each a dict with a "type"):
     tool_end     name           that tool finished
     text         text           a chunk of the assistant's reply
     memory_used  memories       what the reply drew on, as a fixed snapshot
+    model_fallback requested, used, requested_label, used_label
+                                the picked model didn't answer; another did
     done         tokens_in, tokens_out
     error        message        user-safe; details are logged server-side
 """
@@ -134,6 +136,7 @@ async def run_turn(
     tokens_out = 0.0
     assistant_content = ""
     used_memories: list = []
+    fallback: Optional[dict] = None
 
     # An image model can't hold a conversation — route the prompt straight to
     # image generation and stream back the resulting markdown.
@@ -183,6 +186,17 @@ async def run_turn(
                     continue
                 yield {"type": "tool_end", "name": event["name"]}
 
+            elif kind == "on_chain_end" and event.get("name") == "agent" and fallback is None:
+                # call_model attaches the fallback note after the model call
+                # returns, which can be after on_chat_model_end was read; the
+                # node's own end event always comes later.
+                out = (event.get("data") or {}).get("output") or {}
+                msgs = out.get("messages") if isinstance(out, dict) else None
+                meta = (getattr(msgs[-1], "response_metadata", None) or {}) if msgs else {}
+                if meta.get("model_fallback"):
+                    fallback = meta["model_fallback"]
+                    yield {"type": "model_fallback", **fallback}
+
             elif kind == "on_chat_model_stream":
                 chunk = event["data"]["chunk"]
                 content_str = chunk.content if isinstance(chunk.content, str) else str(chunk.content)
@@ -201,6 +215,9 @@ async def run_turn(
                 meta = getattr(output, "response_metadata", None) or {}
                 if meta.get("used_memories"):
                     used_memories = meta["used_memories"]
+                if meta.get("model_fallback") and fallback is None:
+                    fallback = meta["model_fallback"]
+                    yield {"type": "model_fallback", **fallback}
                 # If nothing streamed, send the final output.
                 if not assistant_content and output.content:
                     content_str = output.content if isinstance(output.content, str) else str(output.content)
@@ -235,7 +252,7 @@ async def run_turn(
         if not temporary:
             _persist_reply(
                 thread_id=thread_id, user_id=user_id, content=assistant_content,
-                provenance=provenance, model_key=model_key,
+                provenance=provenance, model_key=(fallback or {}).get("used", model_key),
                 tokens_in=tokens_in, tokens_out=tokens_out,
             )
 

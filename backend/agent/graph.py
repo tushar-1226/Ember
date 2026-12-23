@@ -170,10 +170,17 @@ class State(TypedDict):
 # prompt can take ~10s, and a real answer far more. A short timeout guillotines
 # valid-but-slow models and forces a needless fallback, so keep it generous.
 LLM_TIMEOUT = float(os.getenv("LLM_TIMEOUT", "120"))
+# The longest silence allowed between streamed bytes, the first one included.
+# A model that is answering streams within seconds (reasoning models stream
+# their thinking too); one that sends nothing for this long is stuck, and the
+# reply falls back to another model instead of waiting out LLM_TIMEOUT.
+LLM_SILENCE_TIMEOUT = float(os.getenv("LLM_SILENCE_TIMEOUT", "30"))
 
 
 def _build_llm(spec: dict):
     """Instantiate a ChatOpenAI (NVIDIA NIM) tuned with a model's special settings."""
+    import httpx
+
     return ChatOpenAI(
         model=spec["model"],
         api_key=spec["api_key"],
@@ -181,7 +188,7 @@ def _build_llm(spec: dict):
         temperature=spec["temperature"],
         top_p=spec["top_p"],
         streaming=True,
-        timeout=LLM_TIMEOUT,
+        timeout=httpx.Timeout(LLM_TIMEOUT, read=LLM_SILENCE_TIMEOUT, connect=15.0),
         max_retries=0,  # we handle fallback ourselves; don't silently retry a slow call
         extra_body=spec.get("extra_body", {}),
     )
@@ -301,9 +308,17 @@ def call_model(state: State, config: RunnableConfig):
     # Bind the tools to the LLM so it knows they are available
     llm_with_tools = llm.bind_tools(active_tools)
 
+    from agent import model_health
+
+    fallback_note = None
     try:
+        if model_health.is_down(model_key):
+            # Known not to be answering: don't make the user wait to find out again.
+            raise RuntimeError(f"'{model_key}' failed its last health check")
         response = llm_with_tools.invoke(messages)
     except Exception as e:
+        if "timed out" in str(e).lower() or "timeout" in type(e).__name__.lower():
+            model_health.record(model_key, False, error=f"chat timed out: {str(e)[:80]}")
         # A model that's down/overloaded/EOL'd shouldn't break the chat —
         # fall back to a *different* model so the user still gets a reply.
         # NIM model availability has repeatedly shifted within a single day
@@ -316,12 +331,14 @@ def call_model(state: State, config: RunnableConfig):
         candidates = [k for k in model_keys(fallback_only=True) if k != model_key]
         # Try the configured default first (usually the most reliable), then
         # whatever's left, so behavior stays predictable in the common case.
-        candidates.sort(key=lambda k: k != DEFAULT_MODEL_KEY)
+        # Models known not to be answering go last rather than first.
+        candidates.sort(key=lambda k: (model_health.is_down(k), k != DEFAULT_MODEL_KEY))
         for fallback_key in candidates:
             try:
                 print(f"  Model '{tried[-1]}' failed ({last_error}); trying '{fallback_key}'.")
                 fallback = get_model(fallback_key)
                 response = _build_llm(fallback).bind_tools(active_tools).invoke(messages)
+                fallback_note = {"requested": model_key, "used": fallback_key}
                 break
             except Exception as fallback_error:
                 last_error = fallback_error
@@ -335,6 +352,12 @@ def call_model(state: State, config: RunnableConfig):
     # search — response_metadata is a plain dict already on every BaseMessage.
     if memories:
         response.response_metadata["used_memories"] = memories
+    # Say so when the reply came from a different model than the one picked.
+    if fallback_note:
+        from agent.models import _REGISTRY
+        fallback_note["requested_label"] = _REGISTRY.get(fallback_note["requested"], {}).get("label", fallback_note["requested"])
+        fallback_note["used_label"] = _REGISTRY.get(fallback_note["used"], {}).get("label", fallback_note["used"])
+        response.response_metadata["model_fallback"] = fallback_note
 
     return {"messages": [response]}
 
