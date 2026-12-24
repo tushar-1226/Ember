@@ -41,6 +41,12 @@ const I = {
       <path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
     </svg>
   ),
+  review: (p: IconProps) => (
+    <svg viewBox="0 0 24 24" fill="none" className={p.className} width="18" height="18">
+      <rect x="3.5" y="5" width="17" height="15" rx="2" stroke="currentColor" strokeWidth="1.8" />
+      <path d="M3.5 10h17M8 3v4M16 3v4M8.5 14.5l2 2 4-4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
   decisions: (p: IconProps) => (
     <svg viewBox="0 0 24 24" fill="none" className={p.className} width="18" height="18">
       <path d="M6 3v18M6 4h11l-2.5 4L17 12H6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
@@ -114,6 +120,7 @@ const NAV_GROUPS: { label: string | null; items: NavItem[] }[] = [
       { key: "today", label: "Today", Icon: I.today, href: "/today", match: "/today" },
       { key: "chats", label: "Chats", Icon: I.chats, href: "/reflect", match: "/reflect" },
       { key: "commitments", label: "Commitments", Icon: I.commitments, href: "/commitments", match: "/commitments" },
+      { key: "review", label: "Weekly review", Icon: I.review, href: "/review", match: "/review" },
     ],
   },
   {

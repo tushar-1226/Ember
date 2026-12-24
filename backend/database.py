@@ -300,6 +300,28 @@ class ReminderSettings(Base):
     digest_hour = Column(Integer, default=9)         # local hour, 0-23
     timezone = Column(String, nullable=True)         # IANA, from the browser
     last_digest_on = Column(String, nullable=True)   # local YYYY-MM-DD of the last summary
+    # The weekly review nudge (agent/weekly_review.py): day 0 Monday .. 6 Sunday.
+    review_enabled = Column(Boolean, default=True)
+    review_day = Column(Integer, default=6)
+    review_hour = Column(Integer, default=18)
+    last_review_nudge_on = Column(String, nullable=True)  # the reviewed week's Monday
+
+
+class WeeklyReview(Base):
+    """The user's own weekly review: what went well, what to change, and the
+    few things that matter next week. One per user per local week, keyed by
+    that week's Monday (YYYY-MM-DD)."""
+    __tablename__ = "weekly_reviews"
+    id = Column(String, primary_key=True)
+    user_id = Column(String, index=True, nullable=False)
+    week_start = Column(String, index=True, nullable=False)
+    went_well = Column(Text, nullable=True)
+    to_change = Column(Text, nullable=True)
+    # [{"text": ..., "loop_id": ... or None}], at most three
+    intentions = Column(JSON, default=list)
+    completed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow)
 
 
 class Notification(Base):
@@ -477,6 +499,11 @@ def _add_new_columns():
         conn.execute(text("ALTER TABLE open_loops ADD COLUMN IF NOT EXISTS remind_at TIMESTAMP"))
         conn.execute(text("ALTER TABLE open_loops ADD COLUMN IF NOT EXISTS reminded_at TIMESTAMP"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_open_loops_remind_at ON open_loops (remind_at)"))
+        conn.execute(text("ALTER TABLE reminder_settings ADD COLUMN IF NOT EXISTS review_enabled BOOLEAN DEFAULT TRUE"))
+        conn.execute(text("ALTER TABLE reminder_settings ADD COLUMN IF NOT EXISTS review_day INTEGER DEFAULT 6"))
+        conn.execute(text("ALTER TABLE reminder_settings ADD COLUMN IF NOT EXISTS review_hour INTEGER DEFAULT 18"))
+        conn.execute(text("ALTER TABLE reminder_settings ADD COLUMN IF NOT EXISTS last_review_nudge_on VARCHAR"))
+        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_weekly_reviews_user_week ON weekly_reviews (user_id, week_start)"))
 
 
 # Tables holding a vector column sized by EMBED_DIM.

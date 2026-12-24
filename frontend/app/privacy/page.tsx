@@ -313,6 +313,7 @@ export default function PrivacyPage() {
                 ["Commitments", c.commitments, "/commitments"],
                 ["Decisions", c.decisions, "/decisions"],
                 ["Check-ins", c.checkins, "/wellbeing"],
+                ["Weekly reviews", c.reviews, "/review"],
                 ["Workflows", c.workflows, null],
                 ["Chats", c.chats, "/reflect"],
                 ["Messages", c.messages, null],

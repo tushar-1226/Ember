@@ -86,6 +86,12 @@ commands = [
     "ALTER TABLE open_loops ADD COLUMN IF NOT EXISTS remind_at TIMESTAMP;",
     "ALTER TABLE open_loops ADD COLUMN IF NOT EXISTS reminded_at TIMESTAMP;",
     "CREATE INDEX IF NOT EXISTS ix_open_loops_remind_at ON open_loops (remind_at);",
+    # Weekly review nudge and one review per user per week (also in database.init_db()).
+    "ALTER TABLE reminder_settings ADD COLUMN IF NOT EXISTS review_enabled BOOLEAN DEFAULT TRUE;",
+    "ALTER TABLE reminder_settings ADD COLUMN IF NOT EXISTS review_day INTEGER DEFAULT 6;",
+    "ALTER TABLE reminder_settings ADD COLUMN IF NOT EXISTS review_hour INTEGER DEFAULT 18;",
+    "ALTER TABLE reminder_settings ADD COLUMN IF NOT EXISTS last_review_nudge_on VARCHAR;",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_weekly_reviews_user_week ON weekly_reviews (user_id, week_start);",
 ]
 
 with engine.connect() as conn:

@@ -211,7 +211,7 @@ async def delete_account(user_id: str = Depends(get_current_user)):
         SemanticFact, ProceduralWorkflow, MemoryEmbedding, DocumentChunk,
         Resurfacing, UserConnection, AmbientEvent, FlowerSettings, OpenLoop,
         ApiKey, CliAuthRequest, WeeklyReflection, PrivacySettings, Decision, WellbeingCheckin,
-        ReminderSettings, Notification, PushSubscription,
+        ReminderSettings, Notification, PushSubscription, WeeklyReview,
     )
     with SessionLocal() as db:
         session_ids = [r[0] for r in db.query(ChatSession.id).filter(ChatSession.user_id == user_id).all()]
@@ -240,6 +240,7 @@ async def delete_account(user_id: str = Depends(get_current_user)):
         db.query(ReminderSettings).filter(ReminderSettings.user_id == user_id).delete(synchronize_session=False)
         db.query(Notification).filter(Notification.user_id == user_id).delete(synchronize_session=False)
         db.query(PushSubscription).filter(PushSubscription.user_id == user_id).delete(synchronize_session=False)
+        db.query(WeeklyReview).filter(WeeklyReview.user_id == user_id).delete(synchronize_session=False)
         db.query(User).filter(User.id == user_id).delete(synchronize_session=False)
         db.commit()
     return {"status": "success"}
@@ -1270,6 +1271,9 @@ class ReminderSettingsUpdate(BaseModel):
     digest_enabled: Optional[bool] = None
     digest_hour: Optional[int] = None
     timezone: Optional[str] = None
+    review_enabled: Optional[bool] = None
+    review_day: Optional[int] = None
+    review_hour: Optional[int] = None
 
 
 def _reminder_state(user_id: str) -> dict:
@@ -1374,6 +1378,80 @@ async def read_notifications(payload: NotificationsRead, user_id: str = Depends(
         raise HTTPException(status_code=400, detail="Too many ids.")
     mark_read(user_id, payload.ids)
     return {"unread": list_notifications(user_id, 1)["unread"]}
+
+
+# ---- Weekly review ----
+
+def _review_week(user_id: str, week: Optional[str]):
+    from agent.weekly_review import parse_week
+    if not week:
+        return None
+    try:
+        return parse_week(week)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="week must be a date, YYYY-MM-DD.")
+
+
+@app.get("/review")
+async def get_weekly_review(week: Optional[str] = None, user_id: str = Depends(get_current_user)):
+    """The week to review (or the one asked for): what happened, what's open,
+    and the user's own review of it."""
+    from agent.weekly_review import overview
+    return overview(user_id, _review_week(user_id, week))
+
+
+class ReviewIntention(BaseModel):
+    text: str
+    commit: bool = True
+
+
+class ReviewUpdate(BaseModel):
+    week: str
+    went_well: Optional[str] = None
+    to_change: Optional[str] = None
+    intentions: Optional[List[ReviewIntention]] = None
+    complete: Optional[bool] = None
+
+
+@app.put("/review")
+async def put_weekly_review(payload: ReviewUpdate, user_id: str = Depends(get_current_user)):
+    from agent.weekly_review import MAX_NOTE, local_today, monday_of, overview, save_review
+    week = _review_week(user_id, payload.week)
+    if week > monday_of(local_today(user_id)):
+        raise HTTPException(status_code=400, detail="That week hasn't started yet.")
+    for note in (payload.went_well, payload.to_change):
+        if note is not None and len(note) > MAX_NOTE:
+            raise HTTPException(status_code=413, detail=f"Notes are limited to {MAX_NOTE} characters.")
+    if payload.intentions is not None and len(payload.intentions) > 10:
+        raise HTTPException(status_code=400, detail="Too many priorities.")
+    save_review(
+        user_id, week,
+        went_well=payload.went_well, to_change=payload.to_change,
+        intentions=[i.model_dump() for i in payload.intentions] if payload.intentions is not None else None,
+        complete=payload.complete,
+    )
+    return overview(user_id, week)
+
+
+class ReviewReflectionRequest(BaseModel):
+    week: str
+
+
+@app.post("/review/reflection")
+async def weekly_review_reflection(payload: ReviewReflectionRequest, user_id: str = Depends(get_current_user)):
+    """Write this week's reflection now. Only for the current week: it reads
+    the last seven days."""
+    from agent.weekly_review import local_today, monday_of, overview
+    week = _review_week(user_id, payload.week)
+    if week != monday_of(local_today(user_id)):
+        raise HTTPException(status_code=400, detail="A reflection can only be written for the current week.")
+    # The user is waiting on this one: try the fast backup model first.
+    from agent.models import prefer_backup_for_background
+    prefer_backup_for_background()
+    made = await reflection_module.generate_weekly_reflection(user_id)
+    out = overview(user_id, week)
+    out["reflection_written"] = made is not None
+    return out
 
 
 # ---- Privacy Center ----
@@ -2156,6 +2234,14 @@ def _export_reminder_settings(user_id: str) -> dict:
     return get_settings(user_id)
 
 
+def _export_reviews(user_id: str) -> list:
+    from database import WeeklyReview
+    from agent.weekly_review import _serialize as serialize_review
+    with SessionLocal() as db:
+        rows = db.query(WeeklyReview).filter(WeeklyReview.user_id == user_id).order_by(WeeklyReview.week_start).all()
+        return [serialize_review(r) for r in rows]
+
+
 def _export_notifications(user_id: str) -> list:
     from agent.reminders import list_notifications
     return list_notifications(user_id, 1000)["items"]
@@ -2215,6 +2301,7 @@ async def export_user_data(user_id: str = Depends(get_current_user)):
             "commitments": [serialize_loop(l) for l in db.query(OpenLoop).filter(OpenLoop.user_id == user_id).all()],
             "reminder_settings": _export_reminder_settings(user_id),
             "notifications": _export_notifications(user_id),
+            "weekly_reviews": _export_reviews(user_id),
             "decisions": [serialize_decision(d) for d in db.query(Decision).filter(Decision.user_id == user_id).all()],
             "wellbeing_checkins": [
                 serialize_checkin(c)

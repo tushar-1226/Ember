@@ -554,6 +554,11 @@ const HOURS = Array.from({ length: 24 }, (_, h) => ({
   label: new Date(2000, 0, 1, h).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }),
 }));
 
+const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map((d, i) => ({
+  value: String(i),
+  label: d,
+}));
+
 function RemindersSection() {
   const [settings, setSettings] = useState<ReminderSettings | null>(null);
   const [device, setDevice] = useState<PushState | null>(null);
@@ -650,6 +655,27 @@ function RemindersSection() {
               <Toggle
                 checked={settings.digest_enabled && settings.enabled}
                 onChange={(v) => save(v && !settings.enabled ? { digest_enabled: true, enabled: true } : { digest_enabled: v })}
+              />
+            </div>
+          </Row>
+          <Row
+            label="Weekly review"
+            hint="A nudge to close out the week, unless it's already reviewed."
+          >
+            <div className="flex flex-wrap items-center justify-end gap-3">
+              <Select
+                value={String(settings.review_day)}
+                onChange={(v) => save({ review_day: Number(v) })}
+                options={DAYS}
+              />
+              <Select
+                value={String(settings.review_hour)}
+                onChange={(v) => save({ review_hour: Number(v) })}
+                options={HOURS}
+              />
+              <Toggle
+                checked={settings.review_enabled && settings.enabled}
+                onChange={(v) => save(v && !settings.enabled ? { review_enabled: true, enabled: true } : { review_enabled: v })}
               />
             </div>
           </Row>

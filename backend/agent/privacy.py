@@ -21,6 +21,7 @@ from typing import Any, Dict, Iterable, List
 from urllib.parse import urlparse
 
 from database import (
+    WeeklyReview,
     SessionLocal,
     ApiKey,
     Decision,
@@ -264,6 +265,7 @@ def summary(user_id: str) -> Dict[str, Any]:
             "commitments": db.query(OpenLoop).filter(OpenLoop.user_id == user_id).count(),
             "decisions": db.query(Decision).filter(Decision.user_id == user_id).count(),
             "checkins": db.query(WellbeingCheckin).filter(WellbeingCheckin.user_id == user_id).count(),
+            "reviews": db.query(WeeklyReview).filter(WeeklyReview.user_id == user_id).count(),
             "chats": sessions.count(),
             "messages": db.query(ChatMessage).filter(ChatMessage.session_id.in_(sessions.subquery().select())).count(),
             "files": db.query(UploadedFile).filter(UploadedFile.user_id == user_id).count(),

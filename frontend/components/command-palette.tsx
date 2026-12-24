@@ -24,6 +24,7 @@ type Item = { id: string; group: string; label: string; hint?: string; run: () =
 const PAGES: { label: string; href: string; hint?: string }[] = [
   { label: "Today", href: "/today", hint: "daily brief" },
   { label: "Commitments", href: "/commitments" },
+  { label: "Weekly review", href: "/review", hint: "close out the week" },
   { label: "Chats", href: "/reflect" },
   { label: "People", href: "/people" },
   { label: "Decisions", href: "/decisions", hint: "decision journal" },

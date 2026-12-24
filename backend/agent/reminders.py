@@ -39,7 +39,11 @@ DIGEST_ITEMS = 3
 NOTIFICATIONS_KEPT_DAYS = 60
 MAX_TEXT = 300
 
-DEFAULTS = {"enabled": True, "digest_enabled": True, "digest_hour": 9, "timezone": None}
+DEFAULTS = {
+    "enabled": True, "digest_enabled": True, "digest_hour": 9, "timezone": None,
+    "review_enabled": True, "review_day": 6, "review_hour": 18,
+}
+_KEYS = tuple(DEFAULTS)
 
 
 # ---- Settings ----
@@ -63,6 +67,9 @@ def get_settings(user_id: str) -> Dict[str, Any]:
             "digest_enabled": bool(row.digest_enabled),
             "digest_hour": row.digest_hour if row.digest_hour is not None else 9,
             "timezone": row.timezone,
+            "review_enabled": row.review_enabled is not False,
+            "review_day": row.review_day if row.review_day is not None else 6,
+            "review_hour": row.review_hour if row.review_hour is not None else 18,
         }
 
 
@@ -71,22 +78,25 @@ def save_settings(user_id: str, **changes: Any) -> Dict[str, Any]:
     on a time zone or hour that can't be right."""
     if "timezone" in changes and changes["timezone"] is not None and zone(changes["timezone"]) is None:
         raise ValueError("Unknown time zone.")
-    if "digest_hour" in changes:
-        hour = changes["digest_hour"]
-        if not isinstance(hour, int) or not 0 <= hour <= 23:
-            raise ValueError("digest_hour must be 0 to 23.")
+    for key, top in (("digest_hour", 23), ("review_hour", 23), ("review_day", 6)):
+        if key in changes and changes[key] is not None:
+            v = changes[key]
+            if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= top:
+                raise ValueError(f"{key} must be 0 to {top}.")
     with SessionLocal() as db:
         row = db.query(ReminderSettings).filter(ReminderSettings.user_id == user_id).first()
         if not row:
             row = ReminderSettings(user_id=user_id, **{k: v for k, v in DEFAULTS.items()})
             db.add(row)
-        for key in ("enabled", "digest_enabled", "digest_hour", "timezone"):
+        for key in _KEYS:
             if key in changes and changes[key] is not None:
                 setattr(row, key, changes[key])
         if changes.get("digest_hour") is not None or changes.get("timezone") is not None:
             # A new morning hour or a new zone starts fresh: today's summary
             # may still be due under the new setting.
             row.last_digest_on = None
+        if any(changes.get(k) is not None for k in ("review_day", "review_hour", "timezone")):
+            row.last_review_nudge_on = None
         db.commit()
     return get_settings(user_id)
 
@@ -372,7 +382,68 @@ async def sweep_once(now: Optional[datetime] = None, send=None) -> Dict[str, int
         if text:
             await notify(c["user_id"], "digest", text[0], text[1], "/commitments", send=send)
             sent["digests"] += 1
+
+    sent["reviews"] = await _review_nudges(now, send)
     return sent
+
+
+REVIEW_NUDGE_TITLE = "Weekly review"
+REVIEW_NUDGE_BODY = "Ten minutes to close out the week: what got done, what's still open, and what matters next."
+
+
+def _review_candidates() -> List[Dict[str, Any]]:
+    with SessionLocal() as db:
+        rows = (
+            db.query(ReminderSettings)
+            .filter(
+                ReminderSettings.enabled.is_(True),
+                ReminderSettings.review_enabled.isnot(False),
+                ReminderSettings.timezone.isnot(None),
+            )
+            .all()
+        )
+        return [
+            {
+                "user_id": r.user_id, "timezone": r.timezone,
+                "day": 6 if r.review_day is None else r.review_day,
+                "hour": 18 if r.review_hour is None else r.review_hour,
+                "last": r.last_review_nudge_on,
+            }
+            for r in rows
+        ]
+
+
+def _claim_review_nudge(user_id: str, week: str, last: Optional[str]) -> bool:
+    with SessionLocal() as db:
+        q = db.query(ReminderSettings).filter(ReminderSettings.user_id == user_id)
+        q = (q.filter(ReminderSettings.last_review_nudge_on.is_(None)) if last is None
+             else q.filter(ReminderSettings.last_review_nudge_on == last))
+        n = q.update({ReminderSettings.last_review_nudge_on: week}, synchronize_session=False)
+        db.commit()
+        return n == 1
+
+
+async def _review_nudges(now: datetime, send=None) -> int:
+    """On the user's review day, within a few hours of their hour, once per
+    week, and only if that week's review isn't done yet."""
+    from agent.weekly_review import is_completed, week_to_review
+
+    count = 0
+    for c in _review_candidates():
+        tz = zone(c["timezone"])
+        if tz is None:
+            continue
+        local = now.replace(tzinfo=timezone.utc).astimezone(tz).replace(tzinfo=None)
+        if local.weekday() != c["day"] or not (c["hour"] <= local.hour < c["hour"] + DIGEST_WINDOW_HOURS):
+            continue
+        week = week_to_review(c["user_id"], local.date()).isoformat()
+        if c["last"] == week or is_completed(c["user_id"], week):
+            continue
+        if not _claim_review_nudge(c["user_id"], week, c["last"]):
+            continue
+        await notify(c["user_id"], "review", REVIEW_NUDGE_TITLE, REVIEW_NUDGE_BODY, "/review", send=send)
+        count += 1
+    return count
 
 
 def _prune(now: datetime) -> None:

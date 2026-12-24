@@ -244,6 +244,18 @@ def _open_commitments(user_id, config) -> str:
         return ""
 
 
+def _weekly_priorities(user_id, config) -> str:
+    """What the user set out to do this week (agent/weekly_review.py)."""
+    if config.get("configurable", {}).get("as_of"):
+        return ""
+    try:
+        from agent.weekly_review import prompt_block
+        return prompt_block(user_id)
+    except Exception as e:
+        print(f"  Weekly priorities lookup failed (non-fatal): {e}")
+        return ""
+
+
 def _local_time(user_id, config) -> str:
     """The user's own clock, for "remind me at 5" (agent/reminders.py)."""
     cfg = config.get("configurable", {}) or {}
@@ -365,6 +377,7 @@ def call_model(state: State, config: RunnableConfig):
                 + (spec.get("persona_hint") or "")
                 + _own_settings(user_id)
                 + _open_commitments(user_id, config)
+                + _weekly_priorities(user_id, config)
                 + _local_time(user_id, config)
                 + memory_context
     )

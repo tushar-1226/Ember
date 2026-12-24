@@ -13,7 +13,7 @@ import asyncio
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any
 
-from database import SessionLocal, User, SemanticFact, ChatMessage, ChatSession, Decision, WeeklyReflection, active_facts_clause
+from database import SessionLocal, User, SemanticFact, ChatMessage, ChatSession, Decision, OpenLoop, WeeklyReflection, active_facts_clause
 
 REFLECTION_SWEEP_SECONDS = int(os.getenv("REFLECTION_SWEEP_SECONDS", "3600"))
 REFLECTION_PERIOD_DAYS = 7
@@ -29,7 +29,8 @@ def _serialize(r: "WeeklyReflection") -> Dict[str, Any]:
     }
 
 
-async def _summarize_week(facts_text: str, messages_text: str, wellbeing_text: str = "", decisions_text: str = "") -> Optional[str]:
+async def _summarize_week(facts_text: str, messages_text: str, wellbeing_text: str = "", decisions_text: str = "",
+                          done_text: str = "") -> Optional[str]:
     """Synthesize a week's worth of facts + conversation into a short,
     warm reflection. Returns None (not an error string) on failure so the
     caller can skip persisting a broken/empty reflection."""
@@ -49,6 +50,8 @@ async def _summarize_week(facts_text: str, messages_text: str, wellbeing_text: s
         )
         if decisions_text:
             prompt += f"\n--- DECISIONS THEY MADE OR LOOKED BACK ON ---\n{decisions_text}\n"
+        if done_text:
+            prompt += f"\n--- COMMITMENTS THEY FINISHED OR LET GO OF ---\n{done_text}\n"
         if wellbeing_text:
             prompt += (
                 "\n--- THEIR DAILY CHECK-INS (mood, energy, stress 1-5; sleep in hours) ---\n"
@@ -116,13 +119,24 @@ async def generate_weekly_reflection(user_id: str) -> Optional[Dict[str, Any]]:
             for d in decisions
         )
 
-    if not facts and not messages and not wellbeing_text and not decisions_text:
+    with SessionLocal() as db:
+        closed = (
+            db.query(OpenLoop)
+            .filter(OpenLoop.user_id == user_id, OpenLoop.status.in_(["done", "dropped"]),
+                    OpenLoop.resolved_at >= week_start)
+            .order_by(OpenLoop.resolved_at.asc())
+            .limit(30)
+            .all()
+        )
+        done_text = "\n".join(f"- {l.description} ({'done' if l.status == 'done' else 'let go'})" for l in closed)
+
+    if not facts and not messages and not wellbeing_text and not decisions_text and not done_text:
         return None
 
     facts_text = "\n".join(f"- {f.fact}" for f in facts)
     messages_text = "\n".join(f"- {m.content[:200]}" for m in messages)
 
-    summary = await _summarize_week(facts_text, messages_text, wellbeing_text, decisions_text)
+    summary = await _summarize_week(facts_text, messages_text, wellbeing_text, decisions_text, done_text)
     if not summary:
         return None
 

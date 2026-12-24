@@ -567,6 +567,7 @@ export type PrivacySummary = {
     commitments: number;
     decisions: number;
     checkins: number;
+    reviews: number;
     chats: number;
     messages: number;
     files: number;
@@ -1040,11 +1041,17 @@ export type ReminderSettings = {
   /** Local hour of the morning summary, 0-23. */
   digest_hour: number;
   timezone: string | null;
+  /** The weekly review nudge: day 0 Monday .. 6 Sunday, local hour. */
+  review_enabled: boolean;
+  review_day: number;
+  review_hour: number;
   push_available: boolean;
   devices: PushDevice[];
 };
 
-export type ReminderSettingsUpdate = Partial<Pick<ReminderSettings, "enabled" | "digest_enabled" | "digest_hour" | "timezone">>;
+export type ReminderSettingsUpdate = Partial<
+  Pick<ReminderSettings, "enabled" | "digest_enabled" | "digest_hour" | "timezone" | "review_enabled" | "review_day" | "review_hour">
+>;
 
 export const getReminderSettings = () => getJSON<ReminderSettings>("/reminders/settings");
 export const updateReminderSettings = (u: ReminderSettingsUpdate) =>
@@ -1075,3 +1082,67 @@ export const getNotifications = (limit = 30) =>
 /** Mark these read, or all of them when ids is left out. */
 export const markNotificationsRead = (ids?: string[]) =>
   sendJSON<{ unread: number }>("/notifications/read", "POST", ids ? { ids } : {});
+
+// ---------------------------------------------------------------------------
+// Weekly review  (task: close out the week, point the next one)
+// ---------------------------------------------------------------------------
+export type ReviewIntention = {
+  text: string;
+  commit: boolean;
+  loop_id: string | null;
+  /** The commitment it became: open, done or dropped; null if none. */
+  status?: string | null;
+  loop?: OpenLoop | null;
+};
+
+export type WeeklyReviewNotes = {
+  week_start: string;
+  went_well: string;
+  to_change: string;
+  intentions: ReviewIntention[];
+  completed_at: string | null;
+  updated_at: string | null;
+};
+
+export type ReviewWellbeing = {
+  checkins: number;
+  mood: number | null;
+  energy: number | null;
+  stress: number | null;
+  sleep_hours: number | null;
+};
+
+export type WeeklyReviewOverview = {
+  week: { start: string; end: string; label: string; is_current: boolean; previous: string; next: string | null };
+  timezone: string | null;
+  stats: {
+    commitments: { done: number; done_items: string[]; dropped: number; added: number; open: number; overdue: number };
+    decisions: { made: number; looked_back: number };
+    chats: { messages: number; conversations: number };
+    memories: number;
+    wellbeing: ReviewWellbeing;
+    wellbeing_before: ReviewWellbeing;
+  };
+  review: WeeklyReviewNotes | null;
+  last_week_intentions: ReviewIntention[];
+  reflection: { summary: string; created_at: string } | null;
+  to_clear: OpenLoop[];
+  decisions_due: Decision[];
+  streak: number;
+  history: { week_start: string; label: string; completed: boolean; intentions: number }[];
+  reflection_written?: boolean;
+};
+
+export type WeeklyReviewUpdate = {
+  week: string;
+  went_well?: string;
+  to_change?: string;
+  intentions?: { text: string; commit: boolean }[];
+  complete?: boolean;
+};
+
+export const getWeeklyReview = (week?: string) =>
+  getJSON<WeeklyReviewOverview>(week ? `/review?week=${encodeURIComponent(week)}` : "/review");
+export const saveWeeklyReview = (u: WeeklyReviewUpdate) => sendJSON<WeeklyReviewOverview>("/review", "PUT", u);
+export const writeWeekReflection = (week: string) =>
+  sendJSON<WeeklyReviewOverview>("/review/reflection", "POST", { week });
