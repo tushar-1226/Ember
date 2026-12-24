@@ -77,6 +77,8 @@ commands = [
     "ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS entity_type VARCHAR;",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub VARCHAR;",
     "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub);",
+    # A reply the user stopped partway (also added by database.init_db()).
+    "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS status VARCHAR;",
 ]
 
 with engine.connect() as conn:

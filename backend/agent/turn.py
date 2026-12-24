@@ -20,6 +20,11 @@ Events yielded (each a dict with a "type"):
                                 the picked model didn't answer; another did
     done         tokens_in, tokens_out
     error        message        user-safe; details are logged server-side
+
+If the client goes away mid-reply (the user pressed Stop, or closed the
+tab), the turn keeps what was said so far: the partial reply is saved with
+status "stopped", and the conversation state is closed off so the next turn
+doesn't find a question with no answer, or tool calls with no results.
 """
 
 import asyncio
@@ -39,17 +44,23 @@ GENERIC_ERROR = (
 )
 
 
-def _prepare_session(*, thread_id: str, user_id: str, message: str, project_id: Optional[str]) -> None:
-    """Record the user's turn: sensory buffer, session row, message row."""
-    MemoryStore.add_to_sensory_buffer(thread_id, {"role": "user", "message": message})
+def _prepare_session(
+    *, thread_id: str, user_id: str, message: str, project_id: Optional[str], extract: bool = True,
+) -> None:
+    """Record the user's turn: sensory buffer, session row, message row.
 
-    async def _safe_extract():
-        try:
-            await extract_memories_background(message, user_id, thread_id=thread_id)
-        except Exception as e:
-            print(f"Background memory extraction failed: {e}")
+    extract=False when the message is being asked again (regenerate): its
+    memories were already taken the first time."""
+    if extract:
+        MemoryStore.add_to_sensory_buffer(thread_id, {"role": "user", "message": message})
 
-    asyncio.create_task(_safe_extract())
+        async def _safe_extract():
+            try:
+                await extract_memories_background(message, user_id, thread_id=thread_id)
+            except Exception as e:
+                print(f"Background memory extraction failed: {e}")
+
+        asyncio.create_task(_safe_extract())
 
     with SessionLocal() as db:
         session = db.query(ChatSession).filter(ChatSession.id == thread_id).first()
@@ -79,18 +90,107 @@ def _document_context(thread_id: str, message: str) -> str:
 
 def _persist_reply(
     *, thread_id: str, user_id: str, content: str, provenance, model_key: str,
-    tokens_in: float, tokens_out: float,
+    tokens_in: float, tokens_out: float, status: Optional[str] = None,
 ) -> None:
     with SessionLocal() as db:
         db.add(ChatMessage(
             id=str(uuid.uuid4()), session_id=thread_id, role="assistant",
-            content=content, used_memory_ids=provenance,
+            content=content, used_memory_ids=provenance, status=status,
         ))
         db.add(TokenUsage(
             id=str(uuid.uuid4()), user_id=user_id, model_key=model_key,
             tokens_in=tokens_in, tokens_out=tokens_out,
         ))
         db.commit()
+
+
+# Work still landing for a thread: a turn being saved, or a stopped turn being
+# closed off in the graph. A new turn, a regenerate or an edit on that thread
+# waits for it, so a late close-off can't land in the middle of the next turn.
+_in_flight: dict[str, set] = {}
+
+
+def _track(thread_id: str) -> asyncio.Future:
+    fut = asyncio.get_running_loop().create_future()
+    _in_flight.setdefault(thread_id, set()).add(fut)
+    return fut
+
+
+def _untrack(thread_id: str, fut: asyncio.Future) -> None:
+    if not fut.done():
+        fut.set_result(None)
+    pending = _in_flight.get(thread_id)
+    if pending is not None:
+        pending.discard(fut)
+        if not pending:
+            _in_flight.pop(thread_id, None)
+
+
+async def wait_until_settled(thread_id: str, timeout: float = 5.0) -> None:
+    """Wait (bounded) for a thread's earlier turn to finish saving.
+
+    Loops because a stopped turn hands over to its close-off task as it ends."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while True:
+        pending = [f for f in _in_flight.get(thread_id, ()) if not f.done()]
+        left = deadline - loop.time()
+        if not pending or left <= 0:
+            return
+        await asyncio.wait(pending, timeout=left)
+
+
+STOPPED_PLACEHOLDER = "(The user stopped this reply before it started.)"
+STOPPED_TOOL_RESULT = "Stopped by the user before this tool finished."
+
+
+async def close_stopped_turn(graph, thread_id: str, partial: str) -> None:
+    """End a turn the user cut off, in the graph's saved conversation.
+
+    The interrupted node never finished, so the checkpoint ends on the user's
+    message, or on a tool call with no result. Providers reject a tool call
+    without a result on the next turn, so answer each open call, then record
+    what the assistant had said so far as its reply."""
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    config = {"configurable": {"thread_id": thread_id}}
+    state = await graph.aget_state(config)
+    msgs = (state.values or {}).get("messages", []) if state else []
+    last_human = max((i for i, m in enumerate(msgs) if m.type == "human"), default=-1)
+    if last_human < 0:
+        return
+    tail = msgs[last_human + 1:]
+    if any(m.type == "ai" and not getattr(m, "tool_calls", None) for m in tail):
+        return  # the turn finished before the stop landed
+
+    answered = {getattr(m, "tool_call_id", None) for m in tail if m.type == "tool"}
+    closing = [
+        ToolMessage(content=STOPPED_TOOL_RESULT, tool_call_id=call["id"])
+        for m in tail if m.type == "ai"
+        for call in (getattr(m, "tool_calls", None) or [])
+        if call.get("id") and call["id"] not in answered
+    ]
+    closing.append(AIMessage(content=partial or STOPPED_PLACEHOLDER))
+    await graph.aupdate_state(config, {"messages": closing}, as_node="agent")
+
+
+def _close_in_background(graph, thread_id: str, partial: str) -> None:
+    # Called while the turn itself is being cancelled, so it can't await;
+    # a fresh task isn't caught up in that cancellation.
+    try:
+        fut = _track(thread_id)
+    except RuntimeError:
+        return
+
+    async def _run():
+        try:
+            await close_stopped_turn(graph, thread_id, partial)
+        except Exception as e:
+            print(f"Could not close stopped turn {thread_id}: {e}")
+        finally:
+            _untrack(thread_id, fut)
+
+    asyncio.get_running_loop().create_task(_run())
 
 
 async def run_turn(
@@ -107,6 +207,7 @@ async def run_turn(
     tool_host: str = "server",
     tool_bridge_id: Optional[str] = None,
     is_disconnected: Optional[Callable[[], Awaitable[bool]]] = None,
+    regenerate: bool = False,
 ) -> AsyncIterator[dict[str, Any]]:
     from agent.models import get_model
     from agent.graph import generate_image
@@ -127,10 +228,16 @@ async def run_turn(
         from agent.coding_tools import set_workspace
         set_workspace(thread_id)
 
+    # A stopped turn on this thread may still be closing itself off.
+    await wait_until_settled(thread_id)
+
     # Temporary chats leave no trace: no sensory buffer, no memory extraction,
     # no persisted session/messages.
     if not temporary:
-        _prepare_session(thread_id=thread_id, user_id=user_id, message=message, project_id=project_id)
+        _prepare_session(
+            thread_id=thread_id, user_id=user_id, message=message,
+            project_id=project_id, extract=not regenerate,
+        )
 
     tokens_in = len(message.split()) * 1.3
     tokens_out = 0.0
@@ -165,12 +272,16 @@ async def run_turn(
     # when they start and finish; echoing them back would double-render.
     suppress = client_tools.TOOL_NAMES if tool_host == "client" else frozenset()
 
+    # False until the reply is saved one way or another; if the turn ends
+    # without that (stopped, disconnected, cancelled), `finally` saves it.
+    finished = False
+    settled = _track(thread_id)
     try:
         async for event in graph.astream_events(
             {"messages": [("user", message_with_context)]}, config, version="v2"
         ):
             if is_disconnected is not None and await is_disconnected():
-                break
+                return  # the finally below keeps the partial reply
 
             kind = event["event"]
 
@@ -244,19 +355,23 @@ async def run_turn(
             for m in used_memories
         ] if used_memories else None
 
-        if provenance:
-            yield {"type": "memory_used", "memories": provenance}
-
-        yield {"type": "done", "tokens_in": int(tokens_in), "tokens_out": int(tokens_out)}
-
+        # Save before the last yields: a client that leaves right now would
+        # otherwise turn a complete reply into a "stopped" one.
         if not temporary:
             _persist_reply(
                 thread_id=thread_id, user_id=user_id, content=assistant_content,
                 provenance=provenance, model_key=(fallback or {}).get("used", model_key),
                 tokens_in=tokens_in, tokens_out=tokens_out,
             )
+        finished = True
+
+        if provenance:
+            yield {"type": "memory_used", "memories": provenance}
+
+        yield {"type": "done", "tokens_in": int(tokens_in), "tokens_out": int(tokens_out)}
 
     except Exception:
+        finished = True
         import traceback
         # Log the full traceback server-side only — never stream internals
         # (file paths, library versions, stack frames) to the client.
@@ -270,3 +385,18 @@ async def run_turn(
                 db.commit()
         yield {"type": "error", "message": GENERIC_ERROR}
         yield {"type": "done"}
+
+    finally:
+        if not finished:
+            # Stopped: keep what was said, marked so the UI can show it.
+            if not temporary:
+                try:
+                    _persist_reply(
+                        thread_id=thread_id, user_id=user_id, content=assistant_content,
+                        provenance=None, model_key=(fallback or {}).get("used", model_key),
+                        tokens_in=tokens_in, tokens_out=tokens_out, status="stopped",
+                    )
+                except Exception as e:
+                    print(f"Could not save stopped reply in {thread_id}: {e}")
+            _close_in_background(graph, thread_id, assistant_content)
+        _untrack(thread_id, settled)

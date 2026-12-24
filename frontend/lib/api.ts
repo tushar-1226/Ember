@@ -216,6 +216,8 @@ export type ChatMessage = {
   content: string;
   timestamp: string;
   used_memories?: UsedMemory[] | null;
+  /** "stopped" when the user stopped this reply partway. */
+  status?: string | null;
 };
 
 export type ProjectSummary = {
@@ -587,6 +589,20 @@ export const getChats = (projectId?: string) =>
 export const getChatHistory = (id: string) =>
   getJSON<ChatMessage[]>(`/chats/${id}`);
 
+/**
+ * Rewind a chat to before its last user message and get that message back,
+ * to send again (with the same or another model).
+ */
+export const regenerateChat = (threadId: string) =>
+  postJSON<{ message: string }>("/chat/regenerate", { thread_id: threadId });
+
+/**
+ * Rewind a chat to before the user's message number `userIndex` (0-based,
+ * counting only the user's messages), so its edited text can be sent.
+ */
+export const rewindChatForEdit = (threadId: string, userIndex: number) =>
+  postJSON<{ status: string }>("/chat/edit", { thread_id: threadId, user_index: userIndex });
+
 export async function deleteChat(id: string): Promise<void> {
   const res = await authFetch(`/chats/${id}`, { method: "DELETE" });
   if (!res.ok) throw new Error(`delete chat failed: ${res.status}`);
@@ -717,6 +733,8 @@ export async function streamChat(
     temporary?: boolean;
     project_id?: string;
     enable_web_search?: boolean;
+    /** The message is being asked again: don't take its memories twice. */
+    regenerate?: boolean;
   },
   onEvent: (e: ChatStreamEvent) => void,
   signal?: AbortSignal

@@ -327,6 +327,9 @@ class ChatRequest(BaseModel):
     enable_web_search: bool = True
     # Answer as Ember stood on this date (YYYY-MM-DD or ISO) instead of today.
     as_of: Optional[str] = None
+    # Asking the same message again (after /chat/regenerate): don't take its
+    # memories a second time.
+    regenerate: bool = False
 
 @app.get("/models")
 async def list_models():
@@ -447,7 +450,7 @@ async def get_chat_history(session_id: str, user_id: str = Depends(get_current_u
         return [
             {
                 "id": m.id, "role": m.role, "content": m.content, "timestamp": m.timestamp.isoformat(),
-                "used_memories": m.used_memory_ids,
+                "used_memories": m.used_memory_ids, "status": m.status,
             }
             for m in messages
         ]
@@ -560,86 +563,88 @@ async def correct_memory(memory_id: str, payload: CorrectionRequest, user_id: st
     return {"status": "success", "id": new_id}
 
 # ---- Regenerate & Edit ----
+# Both rewind the conversation to just before one of the user's messages; the
+# client then sends that message (or its edit) again through /chat/stream.
+# The saved messages and the graph's own state are rewound together, matched
+# by position among the user's messages counted from the end, because the
+# graph's copy of a message can differ in text (document context is added).
+
+async def _rewind_graph(graph, thread_id: str, user_turns_from_end: int) -> None:
+    """Drop the graph's messages from the Nth-from-last human message on."""
+    from langchain_core.messages import RemoveMessage
+    config = {"configurable": {"thread_id": thread_id}}
+    state = await graph.aget_state(config)
+    msgs = (state.values or {}).get("messages", []) if state else []
+    humans = [i for i, m in enumerate(msgs) if m.type == "human"]
+    if user_turns_from_end < 1 or user_turns_from_end > len(humans):
+        return
+    cut = humans[-user_turns_from_end]
+    await graph.aupdate_state(config, {"messages": [RemoveMessage(id=m.id) for m in msgs[cut:]]})
+
+
+def _rewind_saved(db, thread_id: str, user_index: int):
+    """Delete the saved messages from the user's message number user_index
+    (0-based, among user messages) on. Returns (that message, how many user
+    messages it was from the end)."""
+    msgs = (
+        db.query(ChatMessage)
+        .filter(ChatMessage.session_id == thread_id)
+        .order_by(ChatMessage.timestamp.asc())
+        .all()
+    )
+    user_positions = [i for i, m in enumerate(msgs) if m.role == "user"]
+    if not 0 <= user_index < len(user_positions):
+        raise HTTPException(status_code=400, detail="That message isn't in this chat.")
+    cut = user_positions[user_index]
+    target = msgs[cut]
+    for m in msgs[cut:]:
+        db.delete(m)
+    db.commit()
+    return target, len(user_positions) - user_index
+
+
 class RegenerateRequest(BaseModel):
     thread_id: str
 
+
 @app.post("/chat/regenerate")
 async def regenerate_chat(req: RegenerateRequest, request: Request, user_id: str = Depends(get_current_user)):
-    from langchain_core.messages import RemoveMessage
+    """Rewind to before the last user message and return it to be asked again.
+    Works whether that message got a reply, a stopped reply, or none."""
+    from agent.turn import wait_until_settled
+    await wait_until_settled(req.thread_id)  # a just-stopped reply is still saving
     with SessionLocal() as db:
         _assert_owns_thread(db, req.thread_id, user_id)
-        messages = db.query(ChatMessage).filter(ChatMessage.session_id == req.thread_id).order_by(ChatMessage.timestamp.desc()).all()
-        if not messages or len(messages) < 2:
-            raise HTTPException(status_code=400, detail="Not enough messages to regenerate.")
-            
-        last_ast = messages[0]
-        last_usr = messages[1]
-        
-        if last_ast.role != 'assistant' or last_usr.role != 'user':
-            raise HTTPException(status_code=400, detail="Last two messages aren't a user/assistant pair.")
-            
-        config = {"configurable": {"thread_id": req.thread_id}}
-        state = await request.app.state.graph.aget_state(config)
-        lg_messages = state.values.get("messages", [])
-        
-        delete_idx = -1
-        for i in range(len(lg_messages)-1, -1, -1):
-            m = lg_messages[i]
-            if m.type == "human" and (last_usr.content in m.content or m.content.endswith(last_usr.content)):
-                delete_idx = i
-                break
-                
-        if delete_idx != -1:
-            to_remove = [RemoveMessage(id=m.id) for m in lg_messages[delete_idx:]]
-            await request.app.state.graph.aupdate_state(config, {"messages": to_remove})
-            
-        db.delete(last_ast)
-        db.delete(last_usr)
-        db.commit()
-        
-        return {"message": last_usr.content}
+        n_users = (
+            db.query(ChatMessage)
+            .filter(ChatMessage.session_id == req.thread_id, ChatMessage.role == "user")
+            .count()
+        )
+        if n_users == 0:
+            raise HTTPException(status_code=400, detail="Nothing to regenerate yet.")
+        target, from_end = _rewind_saved(db, req.thread_id, n_users - 1)
+        message = target.content
+    await _rewind_graph(request.app.state.graph, req.thread_id, from_end)
+    return {"message": message}
+
 
 class EditMessageRequest(BaseModel):
     thread_id: str
-    message_id: str
-    new_content: str
+    # Which of the user's messages, 0-based, in order. The client knows the
+    # position but not the id of a message it sent in this session.
+    user_index: int
+
 
 @app.post("/chat/edit")
 async def edit_message(req: EditMessageRequest, request: Request, user_id: str = Depends(get_current_user)):
-    from langchain_core.messages import RemoveMessage
+    """Rewind to before one of the user's messages, so its edit can be sent."""
+    from agent.turn import wait_until_settled
+    await wait_until_settled(req.thread_id)
     with SessionLocal() as db:
         _assert_owns_thread(db, req.thread_id, user_id)
-        target_msg = db.query(ChatMessage).filter(ChatMessage.id == req.message_id).first()
-        if not target_msg or target_msg.role != 'user':
-            raise HTTPException(status_code=400, detail="Message not found or not editable.")
-            
-        target_content = target_msg.content
-        
-        msgs_to_delete = db.query(ChatMessage).filter(
-            ChatMessage.session_id == req.thread_id,
-            ChatMessage.timestamp >= target_msg.timestamp
-        ).all()
-        
-        for m in msgs_to_delete:
-            db.delete(m)
-        db.commit()
-        
-        config = {"configurable": {"thread_id": req.thread_id}}
-        state = await request.app.state.graph.aget_state(config)
-        lg_messages = state.values.get("messages", [])
-        
-        delete_idx = -1
-        for i in range(len(lg_messages)-1, -1, -1):
-            m = lg_messages[i]
-            if m.type == "human" and (target_content in m.content or m.content.endswith(target_content)):
-                delete_idx = i
-                break
-                
-        if delete_idx != -1:
-            to_remove = [RemoveMessage(id=m.id) for m in lg_messages[delete_idx:]]
-            await request.app.state.graph.aupdate_state(config, {"messages": to_remove})
-            
-        return {"status": "success"}
+        _, from_end = _rewind_saved(db, req.thread_id, req.user_index)
+    await _rewind_graph(request.app.state.graph, req.thread_id, from_end)
+    return {"status": "success"}
 
 # ---- Suggestions & Execution Sandbox ----
 @app.get("/chats/{thread_id}/suggestions")
@@ -865,6 +870,7 @@ async def chat_stream(request: Request, body: ChatRequest, user_id: str = Depend
             as_of=_parse_as_of(body.as_of) if body.as_of else None,
             tool_host="server",
             is_disconnected=request.is_disconnected,
+            regenerate=body.regenerate,
         ):
             yield {"data": json.dumps(_to_sse(event))}
 

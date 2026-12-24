@@ -190,6 +190,8 @@ class ChatMessage(Base):
     content = Column(String)
     timestamp = Column(DateTime, default=datetime.utcnow)
     used_memory_ids = Column(JSON, nullable=True)
+    # "stopped" when the user stopped the reply partway; None for a full reply.
+    status = Column(String, nullable=True)
 
 class WeeklyReflection(Base):
     __tablename__ = "weekly_reflections"
@@ -407,6 +409,7 @@ def _add_new_columns():
         conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_semantic_facts_entity_type ON semantic_facts (entity_type)"))
         conn.execute(text("ALTER TABLE privacy_settings ADD COLUMN IF NOT EXISTS wellbeing_in_reflection BOOLEAN DEFAULT TRUE"))
+        conn.execute(text("ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS status VARCHAR"))
 
 
 # Tables holding a vector column sized by EMBED_DIM.

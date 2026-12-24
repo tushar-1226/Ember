@@ -16,6 +16,8 @@ import {
   getChats,
   getChatHistory,
   deleteChat,
+  regenerateChat,
+  rewindChatForEdit,
   uploadFile,
   exportChatPdf,
   getMemoryFacts,
@@ -26,6 +28,7 @@ import {
   type ModelKey,
   type ModelInfo,
   type ChatSummary,
+  type ChatMessage,
   type UploadedAttachment,
   type UsedMemory,
   type ModelFallback,
@@ -73,8 +76,29 @@ function dayPartForNow() {
 
 const ACCEPT = ".pdf,.csv,.xlsx,.xls,.png,.jpg,.jpeg,.gif,.webp,image/*";
 
-type Msg = { role: "user" | "assistant"; content: string; usedMemories?: UsedMemory[]; fallback?: ModelFallback };
+type Msg = {
+  role: "user" | "assistant";
+  content: string;
+  usedMemories?: UsedMemory[];
+  fallback?: ModelFallback;
+  /** The user stopped this reply partway. */
+  stopped?: boolean;
+};
+
+const ATTACHED_NOTE = /\n\nAttached: [^\n]*$/;
+const ATTACHMENT_ONLY_MESSAGE = "Please look at the attached file.";
 type Att = UploadedAttachment & { previewUrl?: string };
+
+function toMsgs(history: ChatMessage[]): Msg[] {
+  return history
+    .filter((m) => m.role === "user" || m.role === "assistant")
+    .map((m) => ({
+      role: m.role,
+      content: m.content,
+      usedMemories: m.used_memories ?? undefined,
+      stopped: m.status === "stopped",
+    }));
+}
 
 function makeThreadId(prefix = "reflect") {
   return `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
@@ -104,6 +128,10 @@ export default function ReflectPage() {
   const [speakReplies, setSpeakReplies] = useState(false);
   const [synthSupported, setSynthSupported] = useState(false);
   const assistantTextRef = useRef("");
+  const abortRef = useRef<AbortController | null>(null);
+  const [editing, setEditing] = useState<{ index: number; text: string } | null>(null);
+  const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [noticed, setNoticed] = useState<{ id: string; fact: string }[]>([]);
   const [loops, setLoops] = useState<OpenLoop[]>([]);
   const [loopBusyId, setLoopBusyId] = useState<string | null>(null);
@@ -321,12 +349,7 @@ export default function ReflectPage() {
     setAttachments([]);
     localStorage.setItem("ember_thread", id);
     try {
-      const history = await getChatHistory(id);
-      setMessages(
-        history
-          .filter((m) => m.role === "user" || m.role === "assistant")
-          .map((m) => ({ role: m.role, content: m.content, usedMemories: m.used_memories ?? undefined }))
-      );
+      setMessages(toMsgs(await getChatHistory(id)));
     } catch {
       setMessages([]);
     }
@@ -399,20 +422,29 @@ export default function ReflectPage() {
       attachments.length > 0
         ? `\n\nAttached: ${attachments.map((a) => a.filename).join(", ")}`
         : "";
-    setMessages((m) => [
-      ...m,
-      { role: "user", content: text + attNote },
-      { role: "assistant", content: "" },
-    ]);
     attachments.forEach((a) => a.previewUrl && URL.revokeObjectURL(a.previewUrl));
     setAttachments([]);
+    await runTurn(text || ATTACHMENT_ONLY_MESSAGE, text + attNote);
+  }
+
+  /** Send one message and stream the reply into a new user/assistant pair. */
+  async function runTurn(message: string, shown: string, regenerate = false) {
+    setActionError(null);
+    setEditing(null);
+    setMessages((m) => [
+      ...m,
+      { role: "user", content: shown },
+      { role: "assistant", content: "" },
+    ]);
     setStreaming(true);
     setTool(null);
     assistantTextRef.current = "";
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     try {
       await streamChat(
-        { message: text || "Please look at the attached file.", thread_id: threadId, model_key: model, temporary, enable_web_search: webSearchEnabled },
+        { message, thread_id: threadId, model_key: model, temporary, enable_web_search: webSearchEnabled, regenerate },
         (e) => {
           if ("text" in e) {
             assistantTextRef.current += e.text;
@@ -450,18 +482,29 @@ export default function ReflectPage() {
               return copy;
             });
           }
-        }
+        },
+        controller.signal
       );
     } catch {
-      setMessages((m) => {
-        const copy = [...m];
-        copy[copy.length - 1] = { role: "assistant", content: "Couldn't reach Ember. Check your connection and try again." };
-        return copy;
-      });
+      if (controller.signal.aborted) {
+        // Keep what arrived; the server saves the same text as a stopped reply.
+        setMessages((m) => {
+          const copy = [...m];
+          copy[copy.length - 1] = { ...copy[copy.length - 1], stopped: true };
+          return copy;
+        });
+      } else {
+        setMessages((m) => {
+          const copy = [...m];
+          copy[copy.length - 1] = { role: "assistant", content: "Couldn't reach Ember. Check your connection and try again." };
+          return copy;
+        });
+      }
     } finally {
+      abortRef.current = null;
       setStreaming(false);
       setTool(null);
-      if (speakReplies) speak(assistantTextRef.current);
+      if (speakReplies && !controller.signal.aborted) speak(assistantTextRef.current);
       if (!temporary) {
         loadChats();
         pollForNoticedFacts(threadId);
@@ -473,6 +516,71 @@ export default function ReflectPage() {
         }, 4000);
       }
     }
+  }
+
+  function stop() {
+    abortRef.current?.abort();
+  }
+
+  // Esc stops a reply that's still coming.
+  useEffect(() => {
+    if (!streaming) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") abortRef.current?.abort();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [streaming]);
+
+  /** Ask the last message again, with whichever model is picked now. */
+  async function regenerate() {
+    if (streaming || temporary || !threadId) return;
+    const lastUser = messages.map((m) => m.role).lastIndexOf("user");
+    if (lastUser < 0) return;
+    setActionError(null);
+    try {
+      const { message } = await regenerateChat(threadId);
+      const local = messages[lastUser].content;
+      if (message === ATTACHMENT_ONLY_MESSAGE || local.replace(ATTACHED_NOTE, "") === message) {
+        setMessages((m) => m.slice(0, lastUser));
+        await runTurn(message, local, true);
+      } else {
+        // This screen and the server disagree about the last message (a send
+        // that never arrived): show what the server has, then ask that.
+        await reloadHistory();
+        await runTurn(message, message, true);
+      }
+    } catch {
+      setActionError("Couldn't regenerate that reply. Try again in a moment.");
+    }
+  }
+
+  /** Replace one of the user's messages and continue from it. */
+  async function saveEdit() {
+    if (!editing || streaming || temporary || !threadId) return;
+    const text = editing.text.trim();
+    if (!text) return;
+    const index = editing.index;
+    const userIndex = messages.slice(0, index).filter((m) => m.role === "user").length;
+    setActionError(null);
+    try {
+      await rewindChatForEdit(threadId, userIndex);
+      setMessages((m) => m.slice(0, index));
+      await runTurn(text, text);
+    } catch {
+      setActionError("Couldn't edit that message. Try again in a moment.");
+    }
+  }
+
+  async function reloadHistory() {
+    setMessages(toMsgs(await getChatHistory(threadId)));
+  }
+
+  function copyMessage(i: number) {
+    navigator.clipboard?.writeText(messages[i].content).then(() => {
+      setCopiedIndex(i);
+      setTimeout(() => setCopiedIndex((c) => (c === i ? null : c)), 1500);
+    });
   }
 
   const started = messages.length > 0;
@@ -562,24 +670,71 @@ export default function ReflectPage() {
           {started && (
             <div ref={scrollRef} data-lenis-prevent className="mb-4 min-h-0 flex-1 space-y-5 overflow-y-auto pr-1">
               <AnimatePresence initial={false}>
-                {messages.map((m, i) => (
+                {messages.map((m, i) => {
+                  const isLast = i === messages.length - 1;
+                  const canRewind = !streaming && !temporary;
+                  const isEditing = editing?.index === i;
+                  return (
                   <motion.div
                     key={i}
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
                     className={m.role === "user" ? "flex justify-end" : "flex justify-start"}
                   >
+                    <div className={`group flex max-w-[85%] flex-col ${m.role === "user" ? "items-end" : "items-start"} ${isEditing ? "w-full" : ""}`}>
+                    {isEditing ? (
+                      <div className="w-full rounded-2xl border border-border-soft bg-surface/80 p-2">
+                        <textarea
+                          autoFocus
+                          value={editing.text}
+                          onChange={(e) => setEditing({ index: i, text: e.target.value })}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !e.shiftKey) {
+                              e.preventDefault();
+                              saveEdit();
+                            } else if (e.key === "Escape") {
+                              setEditing(null);
+                            }
+                          }}
+                          rows={Math.min(8, Math.max(2, editing.text.split("\n").length))}
+                          className="w-full resize-none bg-transparent px-2 py-1.5 text-[15px] leading-relaxed text-foreground focus:outline-none"
+                        />
+                        <div className="flex items-center justify-between gap-2 px-1 pb-0.5">
+                          <span className="font-mono text-[11px] text-faint">replies after this message are replaced</span>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditing(null)}
+                              className="rounded-full px-3 py-1 text-[13px] text-muted transition-colors hover:text-foreground"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={saveEdit}
+                              disabled={!editing.text.trim()}
+                              className="rounded-full bg-foreground px-3 py-1 text-[13px] font-medium text-void disabled:opacity-30"
+                            >
+                              Send
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
                     <div
                       className={
                         m.role === "user"
-                          ? "max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-foreground px-4 py-2.5 text-[15px] text-void"
-                          : "max-w-[85%] overflow-hidden rounded-2xl rounded-bl-md border border-border-soft bg-surface/80 px-4 py-2.5 text-[15px] leading-relaxed text-foreground backdrop-blur"
+                          ? "max-w-full whitespace-pre-wrap rounded-2xl rounded-br-md bg-foreground px-4 py-2.5 text-[15px] text-void"
+                          : "max-w-full overflow-hidden rounded-2xl rounded-bl-md border border-border-soft bg-surface/80 px-4 py-2.5 text-[15px] leading-relaxed text-foreground backdrop-blur"
                       }
                     >
                       {m.content ? (
                         m.role === "assistant" ? (
                           <>
                             <MessageContent content={m.content} />
+                            {m.stopped && (
+                              <p className="mt-2 font-mono text-[11px] text-faint">Stopped</p>
+                            )}
                             {m.fallback && (
                               <p className="mt-2 font-mono text-[11px] text-faint">
                                 {m.fallback.requested_label} didn&apos;t answer, so {m.fallback.used_label} replied.
@@ -592,15 +747,55 @@ export default function ReflectPage() {
                         ) : (
                           m.content
                         )
-                      ) : streaming && i === messages.length - 1 ? (
+                      ) : m.stopped ? (
+                        <span className="font-mono text-[12px] text-faint">Stopped before replying.</span>
+                      ) : streaming && isLast ? (
                         <span className="inline-flex items-center gap-1 text-muted">
                           <span className="h-1.5 w-1.5 animate-flicker rounded-full bg-ember-amber" />
                           {tool ? `using ${tool}…` : "thinking…"}
                         </span>
                       ) : null}
                     </div>
+                    )}
+
+                    {/* Message actions: shown on hover, and always on the last reply */}
+                    {!isEditing && !(streaming && isLast) && (
+                      <div
+                        className={`mt-1 flex items-center gap-0.5 transition-opacity focus-within:opacity-100 group-hover:opacity-100 ${
+                          isLast && m.role === "assistant" ? "opacity-100" : "opacity-0"
+                        }`}
+                      >
+                        {m.role === "assistant" && m.content && (
+                          <MsgAction label={copiedIndex === i ? "Copied" : "Copy"} onClick={() => copyMessage(i)}>
+                            {copiedIndex === i ? (
+                              <path d="M5 12l5 5L20 7" />
+                            ) : (
+                              <>
+                                <rect x="9" y="9" width="11" height="11" rx="2" />
+                                <path d="M5 15V5a2 2 0 0 1 2-2h10" />
+                              </>
+                            )}
+                          </MsgAction>
+                        )}
+                        {m.role === "assistant" && isLast && canRewind && (
+                          <MsgAction label="Regenerate" onClick={regenerate}>
+                            <path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" />
+                          </MsgAction>
+                        )}
+                        {m.role === "user" && canRewind && (
+                          <MsgAction
+                            label="Edit"
+                            onClick={() => setEditing({ index: i, text: m.content.replace(ATTACHED_NOTE, "") })}
+                          >
+                            <path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4" />
+                          </MsgAction>
+                        )}
+                      </div>
+                    )}
+                    </div>
                   </motion.div>
-                ))}
+                  );
+                })}
               </AnimatePresence>
             </div>
           )}
@@ -685,6 +880,10 @@ export default function ReflectPage() {
               </motion.div>
             )}
           </AnimatePresence>
+
+          {actionError && (
+            <p role="alert" className="mb-2 text-center text-[12px] text-muted">{actionError}</p>
+          )}
 
           {/* Composer */}
           <div className="rounded-[32px] border border-border-soft bg-surface/50 p-3 shadow-[0_8px_40px_rgba(0,0,0,0.6)] backdrop-blur-xl transition-colors focus-within:border-white/20 focus-within:shadow-[0_0_36px_rgba(255,255,255,0.06)]">
@@ -819,18 +1018,66 @@ export default function ReflectPage() {
                   {temporary ? "temporary · not saved" : "private · remembered"}
                 </span>
               </div>
-              <button
-                data-cursor="hot"
-                onClick={send}
-                disabled={(!value.trim() && attachments.length === 0) || streaming}
-                className="shrink-0 rounded-full bg-foreground px-5 py-2 text-sm font-medium text-void transition-transform enabled:hover:scale-[1.03] disabled:opacity-30"
-              >
-                {streaming ? "…" : "Reflect"}
-              </button>
+              {streaming ? (
+                <button
+                  type="button"
+                  data-cursor="hot"
+                  onClick={stop}
+                  title="Stop the reply (Esc)"
+                  className="flex shrink-0 items-center gap-2 rounded-full border border-border-soft bg-surface px-4 py-2 text-sm font-medium text-foreground transition-colors hover:border-foreground/40"
+                >
+                  <span className="h-2.5 w-2.5 rounded-[2px] bg-foreground" aria-hidden />
+                  Stop
+                </button>
+              ) : (
+                <button
+                  data-cursor="hot"
+                  onClick={send}
+                  disabled={!value.trim() && attachments.length === 0}
+                  className="shrink-0 rounded-full bg-foreground px-5 py-2 text-sm font-medium text-void transition-transform enabled:hover:scale-[1.03] disabled:opacity-30"
+                >
+                  Reflect
+                </button>
+              )}
             </div>
           </div>
         </motion.div>
       </main>
     </div>
+  );
+}
+
+/** A small icon button under a message (copy, regenerate, edit). */
+function MsgAction({
+  label,
+  onClick,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={label}
+      aria-label={label}
+      className="grid h-7 w-7 place-items-center rounded-md text-faint transition-colors hover:bg-surface hover:text-foreground"
+    >
+      <svg
+        width="14"
+        height="14"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden
+      >
+        {children}
+      </svg>
+    </button>
   );
 }
