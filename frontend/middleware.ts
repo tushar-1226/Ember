@@ -5,7 +5,7 @@ import { auth } from "@/auth";
 // /login, /signup) stays public.
 const PROTECTED_PREFIXES = [
   "/today", "/reflect", "/commitments", "/people", "/privacy", "/decisions", "/wellbeing", "/projects", "/code",
-  "/settings", "/garden",
+  "/settings", "/garden", "/welcome",
   "/memory", "/flower", "/cli",
 ];
 

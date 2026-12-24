@@ -167,6 +167,40 @@ def list_open(user_id: str) -> List[Dict[str, Any]]:
     return serialized
 
 
+PROMPT_LOOPS = 8
+
+
+def prompt_block(user_id: Optional[str], now: Optional[datetime] = None) -> str:
+    """The user's open commitments, for the system prompt.
+
+    Without this the model can't answer "what's due this week?" or connect a
+    message to a promise the user made: commitments aren't facts, so memory
+    retrieval never finds them. Kept short (soonest first) and framed so the
+    model raises them when relevant rather than reciting them."""
+    if not user_id:
+        return ""
+    now = now or datetime.utcnow()
+    loops = list_open(user_id)[:PROMPT_LOOPS]
+    if not loops:
+        return ""
+    lines = []
+    for l in loops:
+        when = ""
+        if l["due_at"]:
+            due = datetime.fromisoformat(l["due_at"].rstrip("Z"))
+            when = f" (due {due.strftime('%a %d %b %Y')}{', overdue' if l['overdue'] else ''})"
+        elif l["due_hint"]:
+            when = f' (they said "{l["due_hint"]}")'
+        lines.append(f"  - {l['description']}{when}")
+    return (
+        f"\n\n--- THE USER'S OPEN COMMITMENTS (today is {now.strftime('%a %d %b %Y')}, UTC) ---\n"
+        + "\n".join(lines)
+        + "\n--- END COMMITMENTS ---\n"
+        "These are things the user said they would do. Use them when they bear on the conversation "
+        "or when asked; don't list them unprompted.\n"
+    )
+
+
 LIST_STATUSES = {"open", "done", "dropped", "closed"}
 
 

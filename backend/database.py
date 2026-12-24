@@ -26,6 +26,12 @@ class User(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     # Google's stable account id ("sub"), once the user signs in with Google.
     google_sub = Column(String, unique=True, index=True, nullable=True)
+    # What the user asked to be called, and how they want Ember to reply.
+    # Both go into every turn's system prompt (agent/onboarding.py).
+    display_name = Column(String, nullable=True)
+    reply_style = Column(String, nullable=True)
+    # When the user finished or skipped the welcome steps.
+    onboarded_at = Column(DateTime, nullable=True)
 
 class SemanticFact(Base):
     __tablename__ = "semantic_facts"
@@ -410,6 +416,9 @@ def _add_new_columns():
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_semantic_facts_entity_type ON semantic_facts (entity_type)"))
         conn.execute(text("ALTER TABLE privacy_settings ADD COLUMN IF NOT EXISTS wellbeing_in_reflection BOOLEAN DEFAULT TRUE"))
         conn.execute(text("ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS status VARCHAR"))
+        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name VARCHAR"))
+        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS reply_style VARCHAR"))
+        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS onboarded_at TIMESTAMP"))
 
 
 # Tables holding a vector column sized by EMBED_DIM.

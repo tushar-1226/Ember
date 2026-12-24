@@ -64,6 +64,50 @@ async function postJSON<T>(path: string, body: unknown): Promise<T> {
 }
 
 // ---------------------------------------------------------------------------
+// Welcome steps and the user's own settings (name, how Ember replies)
+// ---------------------------------------------------------------------------
+export type OnboardingStatus = {
+  done: boolean;
+  display_name: string | null;
+  reply_style: string | null;
+  /** How many memories Ember holds; small means the user is just starting. */
+  facts: number;
+};
+
+export type OnboardingAnswers = {
+  display_name: string;
+  work: string;
+  focus: string;
+  reply_style: string;
+};
+
+export type OnboardingLearned = {
+  /** Ember is still reading the answers (a model call that can take a minute). */
+  extracting: boolean;
+  facts: { id: string; fact: string }[];
+  commitments: { id: string; description: string; due_hint: string | null }[];
+};
+
+export type OnboardingResult = OnboardingLearned & {
+  memory_paused: boolean;
+  display_name: string | null;
+  reply_style: string | null;
+};
+
+export type MyProfile = { display_name: string | null; reply_style: string | null };
+
+export const getOnboarding = () => getJSON<OnboardingStatus>("/onboarding");
+export const completeOnboarding = (answers: OnboardingAnswers) =>
+  postJSON<OnboardingResult>("/onboarding", answers);
+export const getOnboardingLearned = () => getJSON<OnboardingLearned>("/onboarding/learned");
+export const skipOnboarding = () => postJSON<{ done: boolean }>("/onboarding/skip", {});
+export const getMyProfile = () => getJSON<MyProfile>("/me/profile");
+
+/** Omit a field to leave it; pass "" to clear it. */
+export const updateMyProfile = (update: Partial<{ display_name: string; reply_style: string }>) =>
+  sendJSON<MyProfile>("/me/profile", "PUT", update);
+
+// ---------------------------------------------------------------------------
 // Auth  (task: create an account / verify credentials)
 // ---------------------------------------------------------------------------
 /** Registers a new account. Throws with the backend's own message on failure

@@ -7,6 +7,8 @@ import {
   getModels,
   getTokenStats,
   getUserProfile,
+  getMyProfile,
+  updateMyProfile,
   deleteAccount,
   clearAllMemory,
   exportUserData,
@@ -356,14 +358,33 @@ function GeneralSection() {
   const [dirty, setDirty] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const [inferred, setInferred] = useState<UserProfile | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   // Load persisted values on mount, plus Ember's inferred profile from the API.
+  // The name and the instructions live on the server, where every reply reads
+  // them; earlier versions kept them only in this browser, so carry those over.
   useEffect(() => {
-    setProfile(loadProfile());
+    const local = loadProfile();
+    setProfile(local);
     setPrefs(loadPreferences());
     getUserProfile()
       .then(setInferred)
       .catch(() => setInferred(null));
+    getMyProfile()
+      .then((server) => {
+        const carry: { display_name?: string; reply_style?: string } = {};
+        if (!server.display_name && local.callYou.trim()) carry.display_name = local.callYou;
+        if (!server.reply_style && local.instructions.trim()) carry.reply_style = local.instructions;
+        if (Object.keys(carry).length) updateMyProfile(carry).catch(() => {});
+        setProfile((p) => ({
+          ...p,
+          callYou: server.display_name ?? p.callYou,
+          instructions: server.reply_style ?? p.instructions,
+        }));
+      })
+      .catch(() => {
+        /* show what this browser has */
+      });
   }, []);
 
   const editProfile = (patch: Partial<ProfileForm>) => {
@@ -372,8 +393,15 @@ function GeneralSection() {
     setJustSaved(false);
   };
 
-  const commitProfile = () => {
+  const commitProfile = async () => {
     saveProfile(profile);
+    setSaveError(null);
+    try {
+      await updateMyProfile({ display_name: profile.callYou, reply_style: profile.instructions });
+    } catch {
+      setSaveError("Couldn't save to Ember. Try again in a moment.");
+      return;
+    }
     setDirty(false);
     setJustSaved(true);
     setTimeout(() => setJustSaved(false), 2200);
@@ -407,7 +435,7 @@ function GeneralSection() {
       </Row>
       <Row
         label="Instructions for Ember"
-        hint="Ember keeps these in mind across every reflection."
+        hint="How Ember should reply. It reads this before every answer."
         stacked
       >
         <textarea
@@ -421,6 +449,7 @@ function GeneralSection() {
 
       {/* Save affordance — only when there are unsaved edits */}
       <div className="flex items-center justify-end gap-3 py-4">
+        {saveError && <span role="alert" className="text-[13px] text-muted">{saveError}</span>}
         {justSaved && <span className="text-[13px] text-muted">Saved.</span>}
         <button
           onClick={commitProfile}

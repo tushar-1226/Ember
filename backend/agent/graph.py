@@ -194,6 +194,29 @@ def _build_llm(spec: dict):
     )
 
 
+def _own_settings(user_id) -> str:
+    """The name and reply style the user set themselves (agent/onboarding.py)."""
+    try:
+        from agent.onboarding import prompt_block
+        return prompt_block(user_id)
+    except Exception as e:
+        print(f"  User settings lookup failed (non-fatal): {e}")
+        return ""
+
+
+def _open_commitments(user_id, config) -> str:
+    """What the user said they'd do. Left out when answering as of a past
+    date: the list is today's, and would leak what was learned later."""
+    if config.get("configurable", {}).get("as_of"):
+        return ""
+    try:
+        from agent.open_loops import prompt_block
+        return prompt_block(user_id)
+    except Exception as e:
+        print(f"  Open commitments lookup failed (non-fatal): {e}")
+        return ""
+
+
 def call_model(state: State, config: RunnableConfig):
     from agent.models import get_model, model_keys, DEFAULT_MODEL_KEY
 
@@ -300,6 +323,8 @@ def call_model(state: State, config: RunnableConfig):
                 "not in prose, headings, bullet points, tables, code, code comments, or example/terminal output. "
                 "Use plain text only. This applies even if the user's files or prior messages contain emojis. "
                 + (spec.get("persona_hint") or "")
+                + _own_settings(user_id)
+                + _open_commitments(user_id, config)
                 + memory_context
     )
 

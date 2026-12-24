@@ -79,6 +79,10 @@ commands = [
     "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub);",
     # A reply the user stopped partway (also added by database.init_db()).
     "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS status VARCHAR;",
+    # Name, reply style and welcome-steps flag (also added by database.init_db()).
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name VARCHAR;",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS reply_style VARCHAR;",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS onboarded_at TIMESTAMP;",
 ]
 
 with engine.connect() as conn:

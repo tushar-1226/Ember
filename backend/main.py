@@ -1359,6 +1359,65 @@ class DecisionCreate(BaseModel):
     remember: bool = True
 
 
+# ---- Welcome steps and the user's own settings (agent/onboarding.py) ----
+class OnboardingAnswers(BaseModel):
+    display_name: str = ""
+    work: str = ""
+    focus: str = ""
+    reply_style: str = ""
+
+
+class ProfileUpdate(BaseModel):
+    display_name: Optional[str] = None
+    reply_style: Optional[str] = None
+
+
+@app.get("/onboarding")
+async def onboarding_status(user_id: str = Depends(get_current_user)):
+    """Whether to show the welcome steps; existing users count as done."""
+    from agent.onboarding import status
+    return status(user_id)
+
+
+@app.post("/onboarding")
+async def onboarding_complete(answers: OnboardingAnswers, user_id: str = Depends(get_current_user)):
+    """Save the answers and return what Ember took from them."""
+    from agent.onboarding import complete, MAX_FIELD
+    if any(len(v) > 4 * MAX_FIELD for v in answers.model_dump().values()):
+        raise HTTPException(status_code=413, detail="That answer is too long.")
+    return await complete(user_id, **answers.model_dump())
+
+
+@app.get("/onboarding/learned")
+async def onboarding_learned(user_id: str = Depends(get_current_user)):
+    """What the welcome steps added so far, and whether Ember is still reading them."""
+    from agent.onboarding import is_extracting, learned
+    return {"extracting": is_extracting(user_id), **learned(user_id)}
+
+
+@app.post("/onboarding/skip")
+async def onboarding_skip(user_id: str = Depends(get_current_user)):
+    from agent.onboarding import mark_done
+    mark_done(user_id)
+    return {"done": True}
+
+
+@app.get("/me/profile")
+async def my_profile(user_id: str = Depends(get_current_user)):
+    from agent.onboarding import get_profile
+    return get_profile(user_id)
+
+
+@app.put("/me/profile")
+async def update_my_profile(update: ProfileUpdate, user_id: str = Depends(get_current_user)):
+    """Change what Ember calls the user and how it replies."""
+    from agent.onboarding import save_profile
+    try:
+        return save_profile(user_id, display_name=update.display_name, reply_style=update.reply_style)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Account not found.")
+
+
 @app.get("/decisions")
 async def decisions_list(status: str = "all", user_id: str = Depends(get_current_user)):
     """Decisions (all | open | due | reviewed), due for review first, with calibration."""
@@ -1987,7 +2046,10 @@ async def export_user_data(user_id: str = Depends(get_current_user)):
 
         bundle = {
             "exported_at": datetime.utcnow().isoformat(),
-            "account": {"id": user.id, "email": user.email} if user else None,
+            "account": {
+                "id": user.id, "email": user.email,
+                "display_name": user.display_name, "reply_style": user.reply_style,
+            } if user else None,
             "projects": [
                 {"id": p.id, "title": p.title, "description": p.description, "instructions": p.instructions}
                 for p in projects

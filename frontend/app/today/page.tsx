@@ -14,7 +14,7 @@ import { useSession } from "next-auth/react";
 import { AppPage } from "@/components/app-page";
 import { CommitmentRow } from "@/components/commitment-row";
 import { ResurfacingCard } from "@/components/resurfacing-card";
-import { getBrief, type BriefFact, type DailyBrief } from "@/lib/api";
+import { getBrief, getOnboarding, type BriefFact, type DailyBrief, type OnboardingStatus } from "@/lib/api";
 import { daysFromToday, dueLabel } from "@/lib/commitments";
 
 function greeting(d: Date) {
@@ -54,6 +54,14 @@ function Card({ title, action, children }: { title: string; action?: React.React
   );
 }
 
+// Ways in for someone just starting, each a chat with the first words filled in.
+const STARTERS = [
+  { title: "Tell Ember about a plan", body: "Plans with a date become commitments that show up here when they're due.", ask: "This week I want to " },
+  { title: "Mention someone you work with", body: "People you talk about get a page of their own in People.", ask: "I've been working with " },
+  { title: "Think through a decision", body: "Write it down now and look back on how it turned out.", href: "/decisions" },
+];
+const STARTERS_DISMISSED_KEY = "ember:starters-dismissed";
+
 const linkAction = "font-mono text-[11px] text-faint underline-offset-4 hover:text-foreground hover:underline";
 
 export default function TodayPage() {
@@ -63,6 +71,8 @@ export default function TodayPage() {
   const [loadedAt, setLoadedAt] = useState<Date | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [ask, setAsk] = useState("");
+  const [onboarding, setOnboarding] = useState<OnboardingStatus | null>(null);
+  const [startersDismissed, setStartersDismissed] = useState(true);
 
   const load = useCallback(() => {
     getBrief()
@@ -78,7 +88,28 @@ export default function TodayPage() {
     load();
   }, [load]);
 
-  const name = session?.user?.name?.split(" ")[0];
+  // A new account goes through the welcome steps first.
+  useEffect(() => {
+    getOnboarding()
+      .then((s) => {
+        if (!s.done) {
+          router.replace("/welcome");
+          return;
+        }
+        setOnboarding(s);
+        setStartersDismissed(localStorage.getItem(STARTERS_DISMISSED_KEY) === "1");
+      })
+      .catch(() => {
+        /* Today works without it */
+      });
+  }, [router]);
+
+  function dismissStarters() {
+    localStorage.setItem(STARTERS_DISMISSED_KEY, "1");
+    setStartersDismissed(true);
+  }
+
+  const name = onboarding?.display_name || session?.user?.name?.split(" ")[0];
   const now = loadedAt ?? new Date(0);
   const title = loadedAt ? `${greeting(now)}${name ? `, ${name}` : ""}` : "Today";
   const eyebrow = loadedAt
@@ -135,6 +166,32 @@ export default function TodayPage() {
             {summary.length ? summary.join(" · ") : "Nothing needs you today."}
             {c.closed_this_week > 0 && ` You closed ${c.closed_this_week} ${c.closed_this_week === 1 ? "thing" : "things"} this week.`}
           </p>
+
+          {onboarding && onboarding.facts < 5 && !startersDismissed && (
+            <section className="mt-6 rounded-2xl border border-border-soft bg-surface p-5" aria-label="Getting started">
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="font-mono text-[11px] uppercase tracking-[0.2em] text-faint">Getting started</h2>
+                <button type="button" onClick={dismissStarters} className={linkAction}>
+                  hide
+                </button>
+              </div>
+              <p className="mt-2 text-[14px] text-muted">
+                Ember gets more useful the more it knows. A few ways to begin:
+              </p>
+              <div className="mt-4 grid gap-3 sm:grid-cols-3">
+                {STARTERS.map((st) => (
+                  <Link
+                    key={st.title}
+                    href={st.href ?? `/reflect?new=1&ask=${encodeURIComponent(st.ask ?? "")}`}
+                    className="rounded-xl border border-border-soft p-4 transition-colors hover:border-foreground/40"
+                  >
+                    <p className="text-[14px] font-medium text-foreground">{st.title}</p>
+                    <p className="mt-1 text-[13px] leading-relaxed text-muted">{st.body}</p>
+                  </Link>
+                ))}
+              </div>
+            </section>
+          )}
 
           <div className="mt-6 grid items-start gap-4 lg:grid-cols-[1fr_380px]">
             <div className="space-y-4">

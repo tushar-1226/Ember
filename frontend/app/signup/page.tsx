@@ -33,7 +33,7 @@ export default function SignupPage() {
         setIsLoading(false);
         return;
       }
-      router.push("/today");
+      router.push("/welcome");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create account.");
       setIsLoading(false);
@@ -148,7 +148,7 @@ export default function SignupPage() {
           </button>
         </form>
 
-        <GoogleSignIn callbackUrl={() => "/today"} />
+        <GoogleSignIn callbackUrl={() => "/welcome"} />
 
         <p className="mt-8 text-center text-sm text-muted">
           Already have an account?{" "}
