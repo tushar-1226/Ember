@@ -181,6 +181,10 @@ async def complete(
         # The extractor checks privacy itself and never raises.
         async def _run():
             try:
+                # The user is watching the last step fill in: a backup that
+                # answers in a second beats a background model that takes 40.
+                from agent.models import prefer_backup_for_background
+                prefer_backup_for_background()
                 await extract(statement, user_id, thread_id=sid)
             except Exception as e:
                 print(f"Onboarding extraction failed for {user_id}: {e}")

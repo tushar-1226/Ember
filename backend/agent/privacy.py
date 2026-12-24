@@ -178,6 +178,18 @@ def processing() -> List[Dict[str, str]]:
             ),
         },
     ]
+    from agent.models import background_backups
+
+    backups = background_backups()
+    if backups:
+        where = ", ".join(f"{b['model']} at {_host(b['base_url'])}" for b in backups)
+        out.append({
+            "what": "Learning backup",
+            "detail": (
+                f"If that model fails or takes too long, the same job goes to {where}. "
+                "Your answers on the welcome screen go there first, so what Ember learned shows up while you wait."
+            ),
+        })
     from agent.models import _REGISTRY, model_keys
 
     fallbacks = [k for k in model_keys(fallback_only=True) if k != DEFAULT_MODEL_KEY]

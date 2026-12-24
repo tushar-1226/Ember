@@ -7,7 +7,9 @@ wired again. Each entry declares the model's *special ability* and the generatio
 settings that unlock it, so selecting a model genuinely changes behavior.
 """
 
+import contextvars
 import os
+import time
 from typing import Any, Dict, List
 
 # The chat model a conversation starts on, and the first fallback. Inkling
@@ -240,28 +242,137 @@ def list_models() -> List[Dict[str, Any]]:
     ]
 
 
-def background_llm(temperature: float = 0.0):
-    """A ChatOpenAI for background jobs, on BACKGROUND_MODEL_KEY.
+# Backups for background jobs, tried in order when the background model fails
+# or doesn't answer in time: "registry_key:model_id", comma separated; empty
+# turns them off. Groq's free tier allows 100 requests a day per model, and
+# each model has its own quota, so these two don't spend the chat fallback's
+# (gpt-oss-120b). Measured 2026-12-24 on an extraction prompt: both answered
+# in about a second; inkling took 42 s. qwen caught a commitment gpt-oss-20b
+# missed, so it goes first.
+BACKGROUND_BACKUPS = os.getenv("BACKGROUND_BACKUPS", "groq:qwen/qwen3.8-27b,groq:openai/gpt-oss-20b")
+_BACKGROUND_TIMEOUT = float(os.getenv("BACKGROUND_LLM_TIMEOUT", "60"))
+_BACKUP_TIMEOUT = float(os.getenv("BACKGROUND_BACKUP_TIMEOUT", "30"))
+# How long a model that just failed a background job is tried last instead of
+# first, so one that hangs costs one timeout every few minutes, not every call.
+_BACKGROUND_COOLDOWN = float(os.getenv("BACKGROUND_COOLDOWN", "300"))
+
+_bg_failed_until: Dict[str, float] = {}
+_bg_prefer_backup = contextvars.ContextVar("ember_bg_prefer_backup", default=False)
+
+
+def background_backups() -> List[Dict[str, Any]]:
+    """The backups that can run: offered, keyed, and allowed to receive a
+    message the user didn't send to them (a "fallback": False model, such as
+    Gemini on Google's free tier, never is)."""
+    out = []
+    for item in BACKGROUND_BACKUPS.split(","):
+        key, _, model = item.strip().partition(":")
+        m = _REGISTRY.get(key)
+        if not model or not m or not _offered(m) or m.get("fallback") is False:
+            continue
+        spec = get_model(key)
+        if not spec["api_key"]:
+            continue
+        out.append({**spec, "model": model.strip()})
+    return out
+
+
+def prefer_backup_for_background() -> None:
+    """For the rest of the current task, try the backups before the background
+    model. For jobs someone is waiting on (onboarding), where 1 s beats 40 s.
+    Tasks started from here inherit it; the caller's own context does not."""
+    _bg_prefer_backup.set(True)
+
+
+class BackgroundModel:
+    """The background model with its backups behind it.
+
+    Background jobs only call invoke/ainvoke with a list of messages or a
+    prompt, so this offers those two. The first model that answers wins;
+    each one that fails is tried last for _BACKGROUND_COOLDOWN seconds. If
+    every model fails, the last error is raised, as a single model's would be.
+    """
+
+    def __init__(self, temperature: float = 0.0):
+        self.temperature = temperature
+
+    def _links(self) -> List[Any]:
+        from langchain_openai import ChatOpenAI
+
+        primary = get_model(BACKGROUND_MODEL_KEY)
+        backups = background_backups()
+        links = []
+        for spec, timeout in [(primary, _BACKGROUND_TIMEOUT)] + [(b, _BACKUP_TIMEOUT) for b in backups]:
+            extra = dict(spec.get("extra_body") or {})
+            if "reasoning_effort" in extra:
+                extra["reasoning_effort"] = "low"
+            name = f"{spec['key']}:{spec['model']}"
+            llm = ChatOpenAI(
+                model=spec["model"],
+                api_key=spec["api_key"],
+                base_url=spec["base_url"],
+                temperature=self.temperature,
+                timeout=timeout,
+                # With backups, a failure moves on at once; the client's own
+                # retries used to turn one hung call into three timeouts.
+                max_retries=0 if backups else 2,
+                extra_body=extra,
+            )
+            links.append((name, llm))
+        if _bg_prefer_backup.get() and len(links) > 1:
+            links = links[1:] + links[:1]
+
+        # Only a background job's own failure rests a model, not the chat's
+        # health probe: that one times the first byte (20 s), and inkling,
+        # which takes ~40 s to reason but then answers, fails it. Following
+        # the probe would send every background job to the backups and spend
+        # their daily quota by mid-morning.
+        def resting(item) -> bool:
+            return _bg_failed_until.get(item[0], 0) > time.time()
+
+        # Stable sort: models that recently failed go last, still in order.
+        return sorted(links, key=resting)
+
+    def _failed(self, name: str, error: BaseException, more: bool) -> None:
+        _bg_failed_until[name] = time.time() + _BACKGROUND_COOLDOWN
+        then = "trying the next model" if more else "no model left"
+        print(f"Background model {name} failed ({type(error).__name__}); {then}.")
+
+    async def ainvoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
+        links = self._links()
+        for i, (name, llm) in enumerate(links):
+            try:
+                result = await (llm.ainvoke(input, config, **kwargs) if config is not None else llm.ainvoke(input, **kwargs))
+            except Exception as e:
+                self._failed(name, e, i + 1 < len(links))
+                if i + 1 == len(links):
+                    raise
+                continue
+            _bg_failed_until.pop(name, None)
+            return result
+
+    def invoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
+        links = self._links()
+        for i, (name, llm) in enumerate(links):
+            try:
+                result = llm.invoke(input, config, **kwargs) if config is not None else llm.invoke(input, **kwargs)
+            except Exception as e:
+                self._failed(name, e, i + 1 < len(links))
+                if i + 1 == len(links):
+                    raise
+                continue
+            _bg_failed_until.pop(name, None)
+            return result
+
+
+def background_llm(temperature: float = 0.0) -> BackgroundModel:
+    """The model for background jobs: BACKGROUND_MODEL_KEY, then the backups.
 
     Every background job builds its model here, so a retired NIM model is one
     .env change, not a hunt through the codebase. Reasoning models are run at
     low effort: these are short, structured tasks, and they run on every message.
     """
-    from langchain_openai import ChatOpenAI
-
-    spec = get_model(BACKGROUND_MODEL_KEY)
-    extra = dict(spec.get("extra_body") or {})
-    if "reasoning_effort" in extra:
-        extra["reasoning_effort"] = "low"
-    return ChatOpenAI(
-        model=spec["model"],
-        api_key=spec["api_key"],
-        base_url=spec["base_url"],
-        temperature=temperature,
-        timeout=float(os.getenv("BACKGROUND_LLM_TIMEOUT", "60")),
-        max_retries=2,
-        extra_body=extra,
-    )
+    return BackgroundModel(temperature)
 
 
 def get_model(key: str) -> Dict[str, Any]:
