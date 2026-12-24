@@ -75,6 +75,8 @@ commands = [
     "ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS valid_until TIMESTAMP;",
     "ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS valid_until_hint VARCHAR;",
     "ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS entity_type VARCHAR;",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub VARCHAR;",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub);",
 ]
 
 with engine.connect() as conn:

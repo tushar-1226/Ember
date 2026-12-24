@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import jwt
 import os
 import secrets
@@ -23,12 +25,54 @@ def get_auth_secret() -> str:
     return secret
 
 
+# bcrypt reads only the first 72 bytes of a password, so two long passwords
+# that share them used to match (seen on 2026-12-24: an 89-character password
+# let a different one in). Passwords are now SHA-256'd first, base64-encoded
+# so no NUL byte can cut them short, and only then bcrypted. Hashes made the
+# old way still verify, and are upgraded on the next successful sign-in.
+_PREHASHED = "bcrypt-sha256$"
+MAX_PASSWORD_CHARS = 256  # well past any real password; bounds the work per request
+
+# The password_hash of an account that signs in with Google only. It is not a
+# bcrypt hash, so no password can ever match it.
+NO_PASSWORD = "!no-password"
+
+
+def _prehash(password: str) -> bytes:
+    return base64.b64encode(hashlib.sha256(password.encode("utf-8")).digest())
+
+
 def hash_password(password: str) -> str:
-    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    return _PREHASHED + bcrypt.hashpw(_prehash(password), bcrypt.gensalt()).decode("utf-8")
 
 
 def verify_password(password: str, password_hash: str) -> bool:
-    return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
+    try:
+        if password_hash.startswith(_PREHASHED):
+            return bcrypt.checkpw(_prehash(password), password_hash[len(_PREHASHED):].encode("utf-8"))
+        if password_hash.startswith("$2"):
+            return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
+    except ValueError:
+        pass  # a malformed hash matches nothing
+    return False
+
+
+def needs_rehash(password: str, password_hash: str) -> bool:
+    """Whether a verified password should be re-hashed the new way. Only for
+    passwords bcrypt saw whole: past 72 bytes the old hash can't tell the real
+    password from one sharing its first 72 bytes, and re-hashing whichever
+    of them was typed could hand the account to the wrong one."""
+    return password_hash.startswith("$2") and len(password.encode("utf-8")) <= 72
+
+
+_TIMING_DUMMY = hash_password(secrets.token_urlsafe(16))
+
+
+def spend_password_check_time(password: str) -> None:
+    """Do the work of a password check against nothing, so a sign-in for an
+    unknown email takes as long as a wrong password does. Otherwise the
+    response time alone tells anyone which emails have accounts."""
+    verify_password(password, _TIMING_DUMMY)
 
 
 def verify_token(token: str) -> str:

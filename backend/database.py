@@ -24,6 +24,8 @@ class User(Base):
     email = Column(String, unique=True, index=True, nullable=False)
     password_hash = Column(String, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
+    # Google's stable account id ("sub"), once the user signs in with Google.
+    google_sub = Column(String, unique=True, index=True, nullable=True)
 
 class SemanticFact(Base):
     __tablename__ = "semantic_facts"
@@ -401,6 +403,8 @@ def _add_new_columns():
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS valid_until TIMESTAMP"))
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS valid_until_hint VARCHAR"))
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS entity_type VARCHAR"))
+        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub VARCHAR"))
+        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_semantic_facts_entity_type ON semantic_facts (entity_type)"))
         conn.execute(text("ALTER TABLE privacy_settings ADD COLUMN IF NOT EXISTS wellbeing_in_reflection BOOLEAN DEFAULT TRUE"))
 

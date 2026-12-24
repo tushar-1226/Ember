@@ -27,7 +27,7 @@ from agent.consolidation import consolidate_sensory_to_episodic, decay_low_confi
 from agent import resurfacing
 from fastapi.responses import PlainTextResponse
 from fastapi import Depends
-from agent.auth import get_current_user, verify_token, hash_password, verify_password
+from agent.auth import get_current_user, verify_token, hash_password, verify_password, needs_rehash, spend_password_check_time, MAX_PASSWORD_CHARS, NO_PASSWORD
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -88,15 +88,33 @@ class LoginRequest(BaseModel):
     email: str
     password: str
 
+def _too_many(seconds: int, what: str) -> HTTPException:
+    minutes = max(1, round(seconds / 60))
+    return HTTPException(
+        status_code=429,
+        detail=f"Too many {what}. Try again in {minutes} minute{'s' if minutes != 1 else ''}.",
+        headers={"Retry-After": str(seconds)},
+    )
+
+
 @app.post("/auth/register", status_code=201)
-async def register(req: RegisterRequest):
+async def register(req: RegisterRequest, request: Request):
     """Create a new account. Called from the frontend's signup form; the resulting
     id is then used by NextAuth to mint the session's backend JWT."""
+    from agent import ratelimit
+
+    ip_key = ratelimit.signup_key(request.client.host if request.client else "unknown")
+    is_blocked, wait = ratelimit.blocked(ip_key, ratelimit.SIGNUP_MAX)
+    if is_blocked:
+        raise _too_many(wait, "sign-ups from this network")
     email = req.email.strip().lower()
     if not EMAIL_RE.match(email):
         raise HTTPException(status_code=400, detail="Enter a valid email address.")
     if len(req.password) < 8:
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters.")
+    if len(req.password) > MAX_PASSWORD_CHARS:
+        raise HTTPException(status_code=400, detail=f"Password must be at most {MAX_PASSWORD_CHARS} characters.")
+    ratelimit.hit(ip_key, ratelimit.SIGNUP_WINDOW)
     with SessionLocal() as db:
         if db.query(User).filter(User.email == email).first():
             raise HTTPException(status_code=409, detail="An account with that email already exists.")
@@ -107,14 +125,80 @@ async def register(req: RegisterRequest):
 
 @app.post("/auth/login")
 async def login(req: LoginRequest):
-    """Verify credentials for NextAuth's Credentials provider. Deliberately returns
-    the same error for a missing account and a wrong password (no user enumeration)."""
+    """Verify credentials for NextAuth's Credentials provider.
+
+    A missing account and a wrong password get the same answer in the same
+    time, so neither the message nor the clock says which emails exist. After
+    too many wrong passwords for one email, it is refused for a while (429)."""
+    from agent import ratelimit
+
     email = req.email.strip().lower()
+    key = ratelimit.login_key(email)
+    is_blocked, wait = ratelimit.blocked(key, ratelimit.LOGIN_MAX_FAILURES)
+    if is_blocked:
+        raise _too_many(wait, "sign-in attempts for this account")
+    password = req.password[:MAX_PASSWORD_CHARS + 1]
     with SessionLocal() as db:
         user = db.query(User).filter(User.email == email).first()
-        if not user or not verify_password(req.password, user.password_hash):
+        if not user:
+            spend_password_check_time(password)
+            ok = False
+        else:
+            ok = len(req.password) <= MAX_PASSWORD_CHARS and verify_password(password, user.password_hash)
+        if not ok:
+            ratelimit.hit(key, ratelimit.LOGIN_WINDOW)
             raise HTTPException(status_code=401, detail="Invalid email or password.")
+        if needs_rehash(password, user.password_hash):
+            user.password_hash = hash_password(password)
+            db.commit()
+        ratelimit.clear(key)
         return {"id": user.id, "email": user.email}
+
+
+class OAuthLogin(BaseModel):
+    assertion: str  # signed by the Next.js server after Google's OAuth flow
+
+
+@app.post("/auth/oauth/google")
+async def oauth_google(req: OAuthLogin):
+    """Find or create the account for a Google sign-in.
+
+    Only the Next.js server can call this usefully: it has just finished
+    Google's OAuth flow and vouches for the result with a two-minute token
+    signed with AUTH_SECRET (typ "oauth_google"), which never works as a
+    session. Google's account id is matched first; failing that a verified
+    Google email joins the account that already has it; failing that a new
+    account is made, with no password.
+    """
+    import jwt as pyjwt
+    from agent.auth import decode_jwt
+
+    try:
+        claims = decode_jwt(req.assertion)
+    except pyjwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Invalid sign-in assertion.")
+    if claims.get("typ") != "oauth_google" or claims["exp"] - claims.get("iat", 0) > 300:
+        raise HTTPException(status_code=401, detail="Invalid sign-in assertion.")
+    email = str(claims.get("email") or "").strip().lower()
+    if not EMAIL_RE.match(email) or claims.get("email_verified") is not True:
+        raise HTTPException(status_code=403, detail="Google didn't confirm this email address.")
+    google_sub = str(claims["sub"])
+
+    with SessionLocal() as db:
+        user = db.query(User).filter(User.google_sub == google_sub).first()
+        created = False
+        if not user:
+            user = db.query(User).filter(User.email == email).first()
+            if user:
+                if user.google_sub and user.google_sub != google_sub:
+                    raise HTTPException(status_code=409, detail="This email is linked to a different Google account.")
+                user.google_sub = google_sub
+            else:
+                user = User(id=f"u-{uuid.uuid4().hex[:12]}", email=email, password_hash=NO_PASSWORD, google_sub=google_sub)
+                db.add(user)
+                created = True
+        db.commit()
+        return {"id": user.id, "email": user.email, "created": created}
 
 @app.delete("/users/me")
 async def delete_account(user_id: str = Depends(get_current_user)):
