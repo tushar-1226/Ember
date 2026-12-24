@@ -218,6 +218,7 @@ async def run_turn(
         "enable_web_search": enable_web_search,
         "user_id": user_id,
         "as_of": as_of,
+        "temporary": temporary,
         "tool_host": tool_host,
         "tool_bridge_id": tool_bridge_id,
     }}

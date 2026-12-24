@@ -15,7 +15,12 @@ import {
   importUserData,
   getApiKeys,
   revokeApiKey,
+  getReminderSettings,
+  updateReminderSettings,
+  removePushDevice,
+  sendTestNotification,
   type ApiKeyRecord,
+  type ReminderSettings,
   type ModelInfo,
   type TokenStat,
   type UserProfile,
@@ -30,6 +35,7 @@ import {
   type Preferences,
   type ProfileForm,
 } from "@/lib/preferences";
+import { browserTimeZone, disablePush, enablePush, notifyPushChanged, pushState, type PushState } from "@/lib/push";
 
 /** Compact human token count: 1234 -> "1.2K", 1_830_000 -> "1.83M". */
 function fmtTokens(n: number): string {
@@ -61,6 +67,11 @@ const Icon = {
       <line x1="14" x2="14" y1="2" y2="6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
       <line x1="8" x2="8" y1="10" y2="14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
       <line x1="16" x2="16" y1="18" y2="22" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  ),
+  reminders: (p: IconProps) => (
+    <svg viewBox="0 0 24 24" fill="none" width="22" height="22" className={p.className}>
+      <path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   ),
   account: (p: IconProps) => (
@@ -135,6 +146,7 @@ const Icon = {
 
 type SectionKey =
   | "general"
+  | "reminders"
   | "account"
   | "privacy"
   | "billing"
@@ -144,6 +156,7 @@ type SectionKey =
 
 const NAV: { key: SectionKey; label: string; Icon: (p: IconProps) => ReactNode }[] = [
   { key: "general", label: "General", Icon: Icon.general },
+  { key: "reminders", label: "Reminders", Icon: Icon.reminders },
   { key: "account", label: "Account", Icon: Icon.account },
   { key: "privacy", label: "Privacy", Icon: Icon.privacy },
   { key: "billing", label: "Billing", Icon: Icon.billing },
@@ -536,6 +549,177 @@ function GeneralSection() {
  * This is the only place a key can be taken back, which makes it the answer to
  * "I lost that laptop".
  */
+const HOURS = Array.from({ length: 24 }, (_, h) => ({
+  value: String(h),
+  label: new Date(2000, 0, 1, h).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }),
+}));
+
+function RemindersSection() {
+  const [settings, setSettings] = useState<ReminderSettings | null>(null);
+  const [device, setDevice] = useState<PushState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    getReminderSettings()
+      .then(setSettings)
+      .catch(() => setError("Couldn't load your reminder settings."));
+    pushState().then(setDevice).catch(() => setDevice("unsupported"));
+  }, []);
+
+  async function run(fn: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    setNote(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't save that. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const save = (u: Parameters<typeof updateReminderSettings>[0]) =>
+    run(async () => setSettings(await updateReminderSettings(u)));
+
+  const turnOn = () =>
+    run(async () => {
+      setSettings(await enablePush());
+      setDevice("on");
+      notifyPushChanged();
+      setNote("Notifications are on for this browser.");
+    });
+
+  const turnOff = () =>
+    run(async () => {
+      const next = await disablePush();
+      if (next) setSettings(next);
+      setDevice(await pushState());
+      notifyPushChanged();
+    });
+
+  const test = () =>
+    run(async () => {
+      const { pushed } = await sendTestNotification();
+      setNote(
+        pushed
+          ? `Sent to ${pushed} ${pushed === 1 ? "device" : "devices"}. It should appear in a few seconds.`
+          : "Sent. No device has notifications on, so it's only in the bell in the sidebar.",
+      );
+    });
+
+  const removeDevice = (id: string) =>
+    run(async () => {
+      setSettings(await removePushDevice(id));
+      setDevice(await pushState());
+      notifyPushChanged();
+    });
+
+  const tz = browserTimeZone();
+
+  return (
+    <>
+      <SectionTitle>Reminders</SectionTitle>
+      <p className="-mt-2 mb-2 text-[13px] leading-relaxed text-muted">
+        Ember reminds you of commitments at the time you set, and can send a short summary of what&apos;s due each
+        morning. Ask in a chat (&quot;remind me at 5 to call Neha&quot;) or use remind on the Commitments page.
+      </p>
+
+      {error && <p className="mb-2 text-[13px] text-foreground">{error}</p>}
+      {note && <p className="mb-2 text-[13px] text-muted">{note}</p>}
+
+      {!settings ? (
+        !error && <p className="py-6 text-[13px] text-faint">Loading…</p>
+      ) : (
+        <>
+          <Row label="Reminders" hint="Off means nothing is sent, and reminders that come due meanwhile are skipped.">
+            <Toggle checked={settings.enabled} onChange={(v) => save({ enabled: v })} />
+          </Row>
+          <Row
+            label="Morning summary"
+            hint="What's due today and what's overdue, once a day. Not sent on days with nothing due."
+          >
+            <div className="flex items-center gap-3">
+              <Select
+                value={String(settings.digest_hour)}
+                onChange={(v) => save({ digest_hour: Number(v) })}
+                options={HOURS}
+              />
+              <Toggle
+                checked={settings.digest_enabled && settings.enabled}
+                onChange={(v) => save(v && !settings.enabled ? { digest_enabled: true, enabled: true } : { digest_enabled: v })}
+              />
+            </div>
+          </Row>
+          <Row
+            label="Time zone"
+            hint={
+              settings.timezone
+                ? `Reminders and the summary follow ${settings.timezone}.`
+                : "Not known yet. Without it there's no morning summary."
+            }
+          >
+            {tz && tz !== settings.timezone && (
+              <DangerButton disabled={busy} onClick={() => save({ timezone: tz })}>
+                Use {tz}
+              </DangerButton>
+            )}
+          </Row>
+          <Row
+            label="Notifications on this browser"
+            hint={
+              device === "unsupported"
+                ? "This browser can't receive notifications here. They still show in the bell in the sidebar."
+                : device === "denied"
+                  ? "Blocked in this browser's site settings. Allow notifications for this site, then turn them on here."
+                  : !settings.push_available
+                    ? "The server can't send notifications right now."
+                    : "Reminders arrive even when Ember isn't open. They go through the browser's push service, encrypted."
+            }
+          >
+            {device === "on" ? (
+              <DangerButton disabled={busy} onClick={turnOff}>
+                Turn off
+              </DangerButton>
+            ) : (
+              device !== "unsupported" &&
+              settings.push_available && (
+                <DangerButton disabled={busy || device === "denied"} onClick={turnOn}>
+                  {busy ? "Working…" : "Turn on"}
+                </DangerButton>
+              )
+            )}
+          </Row>
+          <Row label="Send a test" hint="See how a reminder will look.">
+            <DangerButton disabled={busy} onClick={test}>
+              Send
+            </DangerButton>
+          </Row>
+
+          {settings.devices.length > 0 && (
+            <div className="mt-6">
+              <p className="mb-1 font-mono text-[10px] uppercase tracking-widest text-faint">Devices with notifications on</p>
+              {settings.devices.map((d) => (
+                <Row
+                  key={d.id}
+                  label={d.label}
+                  hint={d.last_sent_at ? `Last notified ${fmtDeviceDate(d.last_sent_at)}` : "Nothing sent yet"}
+                >
+                  <DangerButton disabled={busy} onClick={() => removeDevice(d.id)}>
+                    Remove
+                  </DangerButton>
+                </Row>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
 function TrustedDevices() {
   const [devices, setDevices] = useState<ApiKeyRecord[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -950,6 +1134,7 @@ function ConnectorsSection() {
 
 const SECTIONS: Record<SectionKey, () => ReactNode> = {
   general: GeneralSection,
+  reminders: RemindersSection,
   account: AccountSection,
   privacy: PrivacySection,
   billing: BillingSection,
@@ -964,6 +1149,20 @@ export default function SettingsPage() {
   const [active, setActive] = useState<SectionKey>("general");
   const [query, setQuery] = useState("");
   const [mobileOpen, setMobileOpen] = useState(false); // mobile: showing a section's detail
+
+  // /settings#reminders (the notification panel links here) opens that section.
+  useEffect(() => {
+    const fromHash = () => {
+      const key = window.location.hash.slice(1) as SectionKey;
+      if (key in SECTIONS) {
+        setActive(key);
+        setMobileOpen(true);
+      }
+    };
+    Promise.resolve().then(fromHash);
+    window.addEventListener("hashchange", fromHash);
+    return () => window.removeEventListener("hashchange", fromHash);
+  }, []);
 
   const filtered = useMemo(
     () => NAV.filter((n) => n.label.toLowerCase().includes(query.trim().toLowerCase())),

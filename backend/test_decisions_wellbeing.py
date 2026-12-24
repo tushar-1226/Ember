@@ -27,6 +27,7 @@ from database import (
     Base, AmbientEvent, ApiKey, ChatMessage, ChatSession, CliAuthRequest, Decision, DocumentChunk, FlowerSettings,
     OpenLoop, PrivacySettings, ProceduralWorkflow, Project, Resurfacing, SemanticFact, TokenUsage, UploadedFile,
     User, UserConnection, UserProfile, WeeklyReflection, WellbeingCheckin,
+    ReminderSettings, Notification, PushSubscription,
 )
 import main
 import agent.brief as brief
@@ -56,7 +57,8 @@ def install_db():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     tables = [AmbientEvent, ApiKey, ChatMessage, ChatSession, CliAuthRequest, Decision, FlowerSettings, OpenLoop,
               PrivacySettings, ProceduralWorkflow, Project, Resurfacing, SemanticFact, TokenUsage, UploadedFile,
-              User, UserConnection, UserProfile, WeeklyReflection, WellbeingCheckin]
+              User, UserConnection, UserProfile, WeeklyReflection, WellbeingCheckin,
+              ReminderSettings, Notification, PushSubscription]
     Base.metadata.create_all(bind=engine, tables=[t.__table__ for t in tables])
     with engine.begin() as conn:  # pgvector tables, without the vector type SQLite lacks
         for t in ("memory_embeddings", "document_chunks"):
@@ -64,7 +66,10 @@ def install_db():
                               "content TEXT, embedding TEXT, created_at TIMESTAMP, session_id TEXT, file_id TEXT, "
                               "chunk_index INTEGER, text TEXT)"))
     SessionLocal = sessionmaker(bind=engine)
-    for mod in (database, main, loops, brief, people, privacy, memory, decisions, wellbeing, reflection):
+    import agent.reminders as reminders_mod
+    import agent.push as push_mod
+    for mod in (database, main, loops, brief, people, privacy, memory, decisions, wellbeing, reflection,
+                reminders_mod, push_mod):
         mod.SessionLocal = SessionLocal
     return SessionLocal, engine
 
@@ -210,6 +215,8 @@ def run():
     export = json.loads(client.get("/export/data").content)
     check("export includes decisions, check-ins and commitments",
           len(export["decisions"]) == 2 and len(export["wellbeing_checkins"]) == 21 and "commitments" in export)
+    check("export includes reminder settings and notifications",
+          "reminder_settings" in export and isinstance(export.get("notifications"), list))
     check("deleting a check-in", client.delete("/wellbeing/checkin/2026-12-23").status_code == 200
           and client.delete("/wellbeing/checkin/2026-12-23").status_code == 404)
     client.delete("/users/me")

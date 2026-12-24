@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sse_starlette.sse import EventSourceResponse
 from pydantic import BaseModel
 from dotenv import load_dotenv
-from typing import Optional
+from typing import List, Optional
 
 # Load environment variables FIRST before importing other local modules
 load_dotenv()
@@ -49,6 +49,10 @@ async def lifespan(app: FastAPI):
     # Weekly digest: synthesize consolidated patterns across the week
     from agent.reflection import weekly_reflection_background_task
     app.state.reflection_task = asyncio.create_task(weekly_reflection_background_task())
+
+    # Reminders on commitments and the morning summary (agent/reminders.py)
+    from agent.reminders import reminders_background_task
+    app.state.reminders_task = asyncio.create_task(reminders_background_task())
 
     # Find out which chat models are answering before anyone picks one.
     from agent.model_health import refresh_if_stale
@@ -207,6 +211,7 @@ async def delete_account(user_id: str = Depends(get_current_user)):
         SemanticFact, ProceduralWorkflow, MemoryEmbedding, DocumentChunk,
         Resurfacing, UserConnection, AmbientEvent, FlowerSettings, OpenLoop,
         ApiKey, CliAuthRequest, WeeklyReflection, PrivacySettings, Decision, WellbeingCheckin,
+        ReminderSettings, Notification, PushSubscription,
     )
     with SessionLocal() as db:
         session_ids = [r[0] for r in db.query(ChatSession.id).filter(ChatSession.user_id == user_id).all()]
@@ -232,6 +237,9 @@ async def delete_account(user_id: str = Depends(get_current_user)):
         db.query(PrivacySettings).filter(PrivacySettings.user_id == user_id).delete(synchronize_session=False)
         db.query(Decision).filter(Decision.user_id == user_id).delete(synchronize_session=False)
         db.query(WellbeingCheckin).filter(WellbeingCheckin.user_id == user_id).delete(synchronize_session=False)
+        db.query(ReminderSettings).filter(ReminderSettings.user_id == user_id).delete(synchronize_session=False)
+        db.query(Notification).filter(Notification.user_id == user_id).delete(synchronize_session=False)
+        db.query(PushSubscription).filter(PushSubscription.user_id == user_id).delete(synchronize_session=False)
         db.query(User).filter(User.id == user_id).delete(synchronize_session=False)
         db.commit()
     return {"status": "success"}
@@ -1227,12 +1235,19 @@ class LoopUpdate(BaseModel):
     due_at: Optional[str] = None
     clear_due: bool = False  # remove the due date entirely
     reopen: bool = False
+    remind_at: Optional[str] = None  # ISO; sets (or moves) its reminder
+    clear_remind: bool = False
 
 
 @app.patch("/loops/{loop_id}")
 async def update_loop(loop_id: str, payload: LoopUpdate, user_id: str = Depends(get_current_user)):
-    """Reword, reschedule (snooze), clear the date of, or reopen a commitment."""
+    """Reword, reschedule (snooze), clear the date of, remind about, or reopen a commitment."""
     from agent.open_loops import update_loop as _update
+    from agent.reminders import set_loop_reminder
+    if payload.clear_remind or payload.remind_at is not None:
+        remind_at = None if payload.clear_remind else _parse_utc(payload.remind_at)
+        if not set_loop_reminder(loop_id, user_id, remind_at):
+            raise HTTPException(status_code=404, detail="Open loop not found.")
     kwargs: dict = {}
     if payload.description is not None:
         kwargs["description"] = payload.description[:500]
@@ -1246,6 +1261,119 @@ async def update_loop(loop_id: str, payload: LoopUpdate, user_id: str = Depends(
     if updated is None:
         raise HTTPException(status_code=404, detail="Open loop not found.")
     return updated
+
+
+# ---- Reminders and notifications ----
+
+class ReminderSettingsUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    digest_enabled: Optional[bool] = None
+    digest_hour: Optional[int] = None
+    timezone: Optional[str] = None
+
+
+def _reminder_state(user_id: str) -> dict:
+    from agent import push, reminders
+    return {
+        **reminders.get_settings(user_id),
+        "push_available": push.public_key() is not None,
+        "devices": push.devices(user_id),
+    }
+
+
+@app.get("/reminders/settings")
+async def get_reminder_settings(user_id: str = Depends(get_current_user)):
+    """When reminders go out, and which devices receive them."""
+    return _reminder_state(user_id)
+
+
+@app.put("/reminders/settings")
+async def put_reminder_settings(payload: ReminderSettingsUpdate, user_id: str = Depends(get_current_user)):
+    from agent import reminders
+    if payload.timezone is not None and len(payload.timezone) > 64:
+        raise HTTPException(status_code=400, detail="Unknown time zone.")
+    try:
+        reminders.save_settings(user_id, **payload.model_dump(exclude_none=True))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return _reminder_state(user_id)
+
+
+@app.get("/push/key")
+async def push_key(user_id: str = Depends(get_current_user)):
+    """The server's public key, which a browser subscribes with."""
+    from agent.push import public_key
+    return {"public_key": public_key()}
+
+
+class PushKeys(BaseModel):
+    p256dh: str
+    auth: str
+
+
+class PushSubscribeRequest(BaseModel):
+    endpoint: str
+    keys: PushKeys
+    label: Optional[str] = None
+
+
+class PushUnsubscribeRequest(BaseModel):
+    endpoint: str
+
+
+@app.post("/push/subscribe", status_code=201)
+async def push_subscribe(payload: PushSubscribeRequest, user_id: str = Depends(get_current_user)):
+    from agent import push
+    try:
+        push.subscribe(user_id, payload.endpoint, payload.keys.p256dh, payload.keys.auth, payload.label)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return _reminder_state(user_id)
+
+
+@app.post("/push/unsubscribe")
+async def push_unsubscribe(payload: PushUnsubscribeRequest, user_id: str = Depends(get_current_user)):
+    from agent import push
+    push.unsubscribe(user_id, payload.endpoint)
+    return _reminder_state(user_id)
+
+
+@app.delete("/push/devices/{device_id}")
+async def push_remove_device(device_id: str, user_id: str = Depends(get_current_user)):
+    from agent import push
+    if not push.remove_device(user_id, device_id):
+        raise HTTPException(status_code=404, detail="Device not found.")
+    return _reminder_state(user_id)
+
+
+@app.post("/push/test")
+async def push_test(user_id: str = Depends(get_current_user)):
+    """Send a notification now, to see that it arrives."""
+    from agent.reminders import notify
+    note = await notify(
+        user_id, "test", "Notifications are on",
+        "This is how Ember's reminders will look.", "/settings",
+    )
+    return {"pushed": note["pushed"]}
+
+
+@app.get("/notifications")
+async def get_notifications(limit: int = 30, user_id: str = Depends(get_current_user)):
+    from agent.reminders import list_notifications
+    return list_notifications(user_id, max(1, min(limit, 100)))
+
+
+class NotificationsRead(BaseModel):
+    ids: Optional[List[str]] = None  # None marks all read
+
+
+@app.post("/notifications/read")
+async def read_notifications(payload: NotificationsRead, user_id: str = Depends(get_current_user)):
+    from agent.reminders import list_notifications, mark_read
+    if payload.ids is not None and len(payload.ids) > 200:
+        raise HTTPException(status_code=400, detail="Too many ids.")
+    mark_read(user_id, payload.ids)
+    return {"unread": list_notifications(user_id, 1)["unread"]}
 
 
 # ---- Privacy Center ----
@@ -2023,6 +2151,16 @@ class PdfExportRequest(BaseModel):
     messages: list[dict] = []
 
 
+def _export_reminder_settings(user_id: str) -> dict:
+    from agent.reminders import get_settings
+    return get_settings(user_id)
+
+
+def _export_notifications(user_id: str) -> list:
+    from agent.reminders import list_notifications
+    return list_notifications(user_id, 1000)["items"]
+
+
 @app.get("/export/data")
 async def export_user_data(user_id: str = Depends(get_current_user)):
     """Download everything Ember remembers about this user as a single JSON file."""
@@ -2075,6 +2213,8 @@ async def export_user_data(user_id: str = Depends(get_current_user)):
                 for w in workflows
             ],
             "commitments": [serialize_loop(l) for l in db.query(OpenLoop).filter(OpenLoop.user_id == user_id).all()],
+            "reminder_settings": _export_reminder_settings(user_id),
+            "notifications": _export_notifications(user_id),
             "decisions": [serialize_decision(d) for d in db.query(Decision).filter(Decision.user_id == user_id).all()],
             "wellbeing_checkins": [
                 serialize_checkin(c)

@@ -118,9 +118,31 @@ tools.extend(CODING_TOOLS)
 print(" Ember Code tools enabled (read/write/edit/list/run)")
 
 from agent import client_tools as _client_tools
+from langchain_core.tools import tool as _tool
+
+
+@_tool
+def set_reminder(what: str, when: str, config: RunnableConfig) -> str:
+    """Remind the user of something at a time they chose. `what`: the thing to do, short and in the
+    user's words, e.g. "Call Neha". `when`: the user's LOCAL date and time as YYYY-MM-DDTHH:MM. Only
+    use it when the user asks to be reminded; if they gave no time, ask instead of guessing."""
+    cfg = (config or {}).get("configurable", {}) or {}
+    user_id = cfg.get("user_id")
+    if not user_id:
+        return "Reminders need a signed-in user."
+    try:
+        from agent.reminders import set_reminder_for
+        return set_reminder_for(user_id, what, when, session_id=cfg.get("thread_id"))
+    except Exception as e:
+        print(f"  set_reminder failed: {type(e).__name__}: {e}")
+        return "Couldn't save the reminder just now. Tell the user it wasn't set."
+
+
+tools.append(set_reminder)
 
 SERVER_CODING_TOOL_NAMES = {t.name for t in CODING_TOOLS}
 WEB_TOOL_NAMES = {"google_search", "scrape_url"}
+REMINDER_TOOL_NAMES = {"set_reminder"}
 
 
 def resolve_tools(config: RunnableConfig | None) -> list:
@@ -152,6 +174,11 @@ def resolve_tools(config: RunnableConfig | None) -> list:
 
     if not cfg.get("enable_web_search", True):
         active = [t for t in active if t.name not in WEB_TOOL_NAMES]
+
+    # A temporary chat keeps nothing, and a time-travel answer is about the
+    # past: neither may set a reminder.
+    if cfg.get("temporary") or cfg.get("as_of") or not cfg.get("user_id"):
+        active = [t for t in active if t.name not in REMINDER_TOOL_NAMES]
 
     return active
 
@@ -214,6 +241,19 @@ def _open_commitments(user_id, config) -> str:
         return prompt_block(user_id)
     except Exception as e:
         print(f"  Open commitments lookup failed (non-fatal): {e}")
+        return ""
+
+
+def _local_time(user_id, config) -> str:
+    """The user's own clock, for "remind me at 5" (agent/reminders.py)."""
+    cfg = config.get("configurable", {}) or {}
+    if cfg.get("as_of") or cfg.get("temporary"):
+        return ""
+    try:
+        from agent.reminders import prompt_block
+        return prompt_block(user_id)
+    except Exception as e:
+        print(f"  Local time lookup failed (non-fatal): {e}")
         return ""
 
 
@@ -325,6 +365,7 @@ def call_model(state: State, config: RunnableConfig):
                 + (spec.get("persona_hint") or "")
                 + _own_settings(user_id)
                 + _open_commitments(user_id, config)
+                + _local_time(user_id, config)
                 + memory_context
     )
 

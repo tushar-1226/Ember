@@ -183,6 +183,11 @@ def prompt_block(user_id: Optional[str], now: Optional[datetime] = None) -> str:
     loops = list_open(user_id)[:PROMPT_LOOPS]
     if not loops:
         return ""
+    from agent.reminders import from_utc, get_settings
+    try:
+        tz_name = get_settings(user_id)["timezone"]
+    except Exception:
+        tz_name = None  # the list still helps without the user's zone
     lines = []
     for l in loops:
         when = ""
@@ -191,6 +196,9 @@ def prompt_block(user_id: Optional[str], now: Optional[datetime] = None) -> str:
             when = f" (due {due.strftime('%a %d %b %Y')}{', overdue' if l['overdue'] else ''})"
         elif l["due_hint"]:
             when = f' (they said "{l["due_hint"]}")'
+        if l.get("remind_at") and not l.get("reminded_at"):
+            at = from_utc(datetime.fromisoformat(l["remind_at"].rstrip("Z")), tz_name)
+            when += f" [reminder set for {at.strftime('%a %d %b %H:%M')}{'' if tz_name else ' UTC'}]"
         lines.append(f"  - {l['description']}{when}")
     return (
         f"\n\n--- THE USER'S OPEN COMMITMENTS (today is {now.strftime('%a %d %b %Y')}, UTC) ---\n"
@@ -457,4 +465,6 @@ def _serialize(loop: OpenLoop, now: Optional[datetime] = None) -> Dict[str, Any]
         "stated_at": _utc(loop.stated_at),
         "session_id": loop.session_id,
         "resolved_at": _utc(loop.resolved_at),
+        "remind_at": _utc(getattr(loop, "remind_at", None)),
+        "reminded_at": _utc(getattr(loop, "reminded_at", None)),
     }

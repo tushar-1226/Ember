@@ -38,6 +38,46 @@ export function duePresets(now = new Date()): DuePreset[] {
   ];
 }
 
+/** Quick choices for a reminder: in an hour, this evening, tomorrow morning,
+ * and the morning of the due day when that's later. */
+export function remindPresets(loop: Pick<OpenLoop, "due_at">, now = new Date()): DuePreset[] {
+  const at = (days: number, hour: number) => {
+    const d = new Date(now.getTime() + days * DAY);
+    d.setHours(hour, 0, 0, 0);
+    return d;
+  };
+  const out: DuePreset[] = [{ label: "In 1 hour", date: new Date(now.getTime() + 3_600_000) }];
+  if (now.getHours() < 17) out.push({ label: "This evening", date: at(0, 18) });
+  out.push({ label: "Tomorrow morning", date: at(1, 9) });
+  if (loop.due_at) {
+    const due = new Date(loop.due_at);
+    const morning = new Date(due);
+    morning.setHours(9, 0, 0, 0);
+    if (daysFromToday(due, now) > 1 && morning.getTime() > now.getTime()) {
+      out.push({ label: "Morning it's due", date: morning });
+    }
+  }
+  return out;
+}
+
+/** "reminder today 17:00", "reminder Fri 09:00", or null when none is pending. */
+export function reminderLabel(loop: Pick<OpenLoop, "remind_at" | "reminded_at">, now = new Date()): string | null {
+  if (!loop.remind_at || loop.reminded_at) return null;
+  const at = new Date(loop.remind_at);
+  if (Number.isNaN(at.getTime())) return null;
+  const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const days = daysFromToday(at, now);
+  const day =
+    days === 0
+      ? "today"
+      : days === 1
+        ? "tomorrow"
+        : days < 7 && days > 0
+          ? at.toLocaleDateString(undefined, { weekday: "short" })
+          : at.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  return `reminder ${day} ${time}`;
+}
+
 /** "overdue by 2 days", "due today", "due Friday", "due 3 Jan", or "no date". */
 export function dueLabel(loop: Pick<OpenLoop, "due_at" | "due_hint">, now = new Date()): string {
   if (!loop.due_at) return loop.due_hint ? `"${loop.due_hint}"` : "no date";

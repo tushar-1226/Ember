@@ -83,6 +83,9 @@ commands = [
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name VARCHAR;",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS reply_style VARCHAR;",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS onboarded_at TIMESTAMP;",
+    "ALTER TABLE open_loops ADD COLUMN IF NOT EXISTS remind_at TIMESTAMP;",
+    "ALTER TABLE open_loops ADD COLUMN IF NOT EXISTS reminded_at TIMESTAMP;",
+    "CREATE INDEX IF NOT EXISTS ix_open_loops_remind_at ON open_loops (remind_at);",
 ]
 
 with engine.connect() as conn:

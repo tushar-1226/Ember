@@ -1,18 +1,42 @@
 "use client";
 
 /**
- * One commitment with its actions: done, snooze, edit, drop (or reopen, once
+ * One commitment with its actions: done, snooze, remind, edit, drop (or reopen, once
  * closed). Used by the Commitments page and the daily brief.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { resolveLoop, updateLoop, type OpenLoop } from "@/lib/api";
-import { dueLabel, duePresets, endOfLocalDay, notifyLoopsChanged } from "@/lib/commitments";
+import { dueLabel, duePresets, endOfLocalDay, notifyLoopsChanged, reminderLabel, remindPresets } from "@/lib/commitments";
 
 function toDateInput(d: Date) {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function toDateTimeInput(d: Date) {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${toDateInput(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** Close a popup menu on a click outside it or on Escape. */
+function useDismiss(open: boolean, ref: React.RefObject<HTMLDivElement | null>, close: () => void) {
+  useEffect(() => {
+    if (!open) return;
+    function onDown(e: MouseEvent) {
+      if (ref.current && !ref.current.contains(e.target as Node)) close();
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") close();
+    }
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open, ref, close]);
 }
 
 export function CommitmentRow({
@@ -33,25 +57,16 @@ export function CommitmentRow({
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(loop.description);
   const [error, setError] = useState<string | null>(null);
+  const [remindOpen, setRemindOpen] = useState(false);
+  const [remindAt, setRemindAt] = useState("");
   const menuRef = useRef<HTMLDivElement>(null);
+  const remindRef = useRef<HTMLDivElement>(null);
   const closed = loop.status !== "open";
   const overdue = !closed && loop.overdue;
+  const pendingReminder = closed ? null : reminderLabel(loop);
 
-  useEffect(() => {
-    if (!snoozeOpen) return;
-    function onDown(e: MouseEvent) {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setSnoozeOpen(false);
-    }
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setSnoozeOpen(false);
-    }
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [snoozeOpen]);
+  useDismiss(snoozeOpen, menuRef, useCallback(() => setSnoozeOpen(false), []));
+  useDismiss(remindOpen, remindRef, useCallback(() => setRemindOpen(false), []));
 
   async function run(fn: () => Promise<void>) {
     setBusy(true);
@@ -76,6 +91,12 @@ export function CommitmentRow({
     run(async () => {
       setSnoozeOpen(false);
       onUpdated(await updateLoop(loop.id, date ? { due_at: date.toISOString() } : { clear_due: true }));
+    });
+
+  const remind = (date: Date | null) =>
+    run(async () => {
+      setRemindOpen(false);
+      onUpdated(await updateLoop(loop.id, date ? { remind_at: date.toISOString() } : { clear_remind: true }));
     });
 
   const saveText = () =>
@@ -147,6 +168,7 @@ export function CommitmentRow({
               {dueLabel(loop)}
             </span>
           )}
+          {pendingReminder && <span>{pendingReminder}</span>}
           {showSource && loop.session_id && (
             <Link
               href={`/reflect?chat=${encodeURIComponent(loop.session_id)}`}
@@ -220,6 +242,76 @@ export function CommitmentRow({
                       className="mt-1 w-full rounded-lg px-2.5 py-1.5 text-left text-[12px] text-faint hover:bg-raised hover:text-foreground"
                     >
                       Remove date
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+            <div ref={remindRef} className="relative">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setRemindAt(toDateTimeInput(new Date(Date.now() + 3_600_000)));
+                  setRemindOpen((v) => !v);
+                }}
+                aria-expanded={remindOpen}
+                aria-haspopup="menu"
+                className={action}
+              >
+                remind
+              </button>
+              {remindOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-full z-20 mt-2 w-60 rounded-xl border border-border bg-overlay p-1.5"
+                >
+                  {remindPresets(loop).map((p) => (
+                    <button
+                      key={p.label}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => remind(p.date)}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[13px] text-muted hover:bg-raised hover:text-foreground"
+                    >
+                      {p.label}
+                      <span className="font-mono text-[10px] text-faint">
+                        {p.date.toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" })}
+                      </span>
+                    </button>
+                  ))}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const when = new Date(remindAt);
+                      if (Number.isNaN(when.getTime()) || when.getTime() < Date.now()) {
+                        setError("Pick a time in the future.");
+                        return;
+                      }
+                      remind(when);
+                    }}
+                    className="mt-1 flex items-center gap-2 border-t border-border-soft px-2.5 pt-2"
+                  >
+                    <input
+                      type="datetime-local"
+                      value={remindAt}
+                      min={toDateTimeInput(new Date())}
+                      onChange={(e) => setRemindAt(e.target.value)}
+                      aria-label="Reminder time"
+                      className="min-w-0 flex-1 rounded border border-border-soft bg-void px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+                    />
+                    <button type="submit" className={action}>
+                      set
+                    </button>
+                  </form>
+                  {pendingReminder && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => remind(null)}
+                      className="mt-1 w-full rounded-lg px-2.5 py-1.5 text-left text-[12px] text-faint hover:bg-raised hover:text-foreground"
+                    >
+                      Remove reminder
                     </button>
                   )}
                 </div>

@@ -217,6 +217,13 @@ def processing() -> List[Dict[str, str]]:
             "what": "Search",
             "detail": f"Memories are turned into search vectors by {embeddings.EMBED_MODEL} at {_host(embeddings.NIM_BASE_URL)}.",
         })
+    out.append({
+        "what": "Notifications",
+        "detail": (
+            "Off until you turn them on for a device. Reminders then travel through that browser's push "
+            "service (Google's for Chrome, Mozilla's for Firefox), encrypted so the service can't read them."
+        ),
+    })
     if os.getenv("SERPER_API_KEY"):
         out.append({
             "what": "Web search",

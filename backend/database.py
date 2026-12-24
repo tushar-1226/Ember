@@ -283,6 +283,61 @@ class OpenLoop(Base):
     resolved_at = Column(DateTime, nullable=True)
     # When we last raised it, so a nudge doesn't repeat every session.
     last_surfaced_at = Column(DateTime, nullable=True)
+    # An exact reminder the user asked for (naive UTC), and when it went out.
+    remind_at = Column(DateTime, nullable=True, index=True)
+    reminded_at = Column(DateTime, nullable=True)
+
+
+class ReminderSettings(Base):
+    """How and when a user is reminded (agent/reminders.py). One row per user,
+    made the first time the browser reports its time zone or the user changes
+    a setting. Without a time zone there is no morning, so no summary; exact
+    reminders still go out."""
+    __tablename__ = "reminder_settings"
+    user_id = Column(String, primary_key=True)
+    enabled = Column(Boolean, default=True)          # master switch
+    digest_enabled = Column(Boolean, default=True)   # the morning summary
+    digest_hour = Column(Integer, default=9)         # local hour, 0-23
+    timezone = Column(String, nullable=True)         # IANA, from the browser
+    last_digest_on = Column(String, nullable=True)   # local YYYY-MM-DD of the last summary
+
+
+class Notification(Base):
+    """Something Ember told the user: shown in the app, and pushed to their
+    devices if they turned that on."""
+    __tablename__ = "notifications"
+    id = Column(String, primary_key=True)
+    user_id = Column(String, index=True, nullable=False)
+    kind = Column(String)                  # reminder | digest | test
+    title = Column(String)
+    body = Column(String)
+    url = Column(String, nullable=True)    # where a click goes, in the app
+    loop_id = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    read_at = Column(DateTime, nullable=True)
+
+
+class PushSubscription(Base):
+    """A browser that agreed to receive Ember's notifications (Web Push).
+    The endpoint is the browser vendor's push service; p256dh and auth are the
+    browser's keys, which encrypt each message so that service can't read it."""
+    __tablename__ = "push_subscriptions"
+    id = Column(String, primary_key=True)
+    user_id = Column(String, index=True, nullable=False)
+    endpoint = Column(String, unique=True, nullable=False)
+    p256dh = Column(String, nullable=False)
+    auth = Column(String, nullable=False)
+    label = Column(String, nullable=True)  # "Chrome on Linux", from the browser
+    created_at = Column(DateTime, default=datetime.utcnow)
+    last_sent_at = Column(DateTime, nullable=True)
+
+
+class ServerKey(Base):
+    """Keys the server makes for itself on first use (the Web Push VAPID pair),
+    so they survive restarts without a manual step. An env var wins over a row."""
+    __tablename__ = "server_keys"
+    name = Column(String, primary_key=True)
+    value = Column(Text, nullable=False)
 
 
 class UserConnection(Base):
@@ -419,6 +474,9 @@ def _add_new_columns():
         conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name VARCHAR"))
         conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS reply_style VARCHAR"))
         conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS onboarded_at TIMESTAMP"))
+        conn.execute(text("ALTER TABLE open_loops ADD COLUMN IF NOT EXISTS remind_at TIMESTAMP"))
+        conn.execute(text("ALTER TABLE open_loops ADD COLUMN IF NOT EXISTS reminded_at TIMESTAMP"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_open_loops_remind_at ON open_loops (remind_at)"))
 
 
 # Tables holding a vector column sized by EMBED_DIM.

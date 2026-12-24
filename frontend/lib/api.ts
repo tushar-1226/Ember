@@ -450,6 +450,9 @@ export type OpenLoop = {
   stated_at: string | null;
   session_id: string | null;
   resolved_at: string | null;
+  /** An exact reminder (UTC ISO), and when it went out. */
+  remind_at: string | null;
+  reminded_at: string | null;
 };
 
 /** Outstanding commitments, most urgent first. */
@@ -484,9 +487,17 @@ async function sendLoop(path: string, method: "POST" | "PATCH", body: unknown): 
 export const createLoop = (description: string, due_at?: string | null) =>
   sendLoop("/loops", "POST", { description, due_at: due_at ?? null });
 
-export type LoopUpdate = { description?: string; due_at?: string; clear_due?: boolean; reopen?: boolean };
+export type LoopUpdate = {
+  description?: string;
+  due_at?: string;
+  clear_due?: boolean;
+  reopen?: boolean;
+  /** ISO timestamp: set or move the reminder. */
+  remind_at?: string;
+  clear_remind?: boolean;
+};
 
-/** Reword, reschedule (snooze), clear the date of, or reopen a commitment. */
+/** Reword, reschedule (snooze), clear the date of, remind about, or reopen a commitment. */
 export const updateLoop = (id: string, update: LoopUpdate) =>
   sendLoop(`/loops/${encodeURIComponent(id)}`, "PATCH", update);
 
@@ -1017,3 +1028,50 @@ export const saveCheckin = (c: Partial<Checkin> & { day: string }) =>
   sendJSON<Checkin>("/wellbeing/checkin", "PUT", c);
 export const deleteCheckin = (day: string) =>
   sendJSON<{ status: string }>(`/wellbeing/checkin/${encodeURIComponent(day)}`, "DELETE");
+
+// ---------------------------------------------------------------------------
+// Reminders and notifications  (task: Ember speaks first about what's due)
+// ---------------------------------------------------------------------------
+export type PushDevice = { id: string; label: string; created_at: string | null; last_sent_at: string | null };
+
+export type ReminderSettings = {
+  enabled: boolean;
+  digest_enabled: boolean;
+  /** Local hour of the morning summary, 0-23. */
+  digest_hour: number;
+  timezone: string | null;
+  push_available: boolean;
+  devices: PushDevice[];
+};
+
+export type ReminderSettingsUpdate = Partial<Pick<ReminderSettings, "enabled" | "digest_enabled" | "digest_hour" | "timezone">>;
+
+export const getReminderSettings = () => getJSON<ReminderSettings>("/reminders/settings");
+export const updateReminderSettings = (u: ReminderSettingsUpdate) =>
+  sendJSON<ReminderSettings>("/reminders/settings", "PUT", u);
+
+export const getPushKey = () => getJSON<{ public_key: string | null }>("/push/key");
+export const savePushSubscription = (sub: { endpoint: string; keys: { p256dh: string; auth: string }; label?: string }) =>
+  sendJSON<ReminderSettings>("/push/subscribe", "POST", sub);
+export const removePushSubscription = (endpoint: string) =>
+  sendJSON<ReminderSettings>("/push/unsubscribe", "POST", { endpoint });
+export const removePushDevice = (id: string) =>
+  sendJSON<ReminderSettings>(`/push/devices/${encodeURIComponent(id)}`, "DELETE");
+export const sendTestNotification = () => sendJSON<{ pushed: number }>("/push/test", "POST");
+
+export type AppNotification = {
+  id: string;
+  kind: "reminder" | "digest" | "test" | string;
+  title: string;
+  body: string;
+  url: string | null;
+  loop_id: string | null;
+  created_at: string | null;
+  read: boolean;
+};
+
+export const getNotifications = (limit = 30) =>
+  getJSON<{ items: AppNotification[]; unread: number }>(`/notifications?limit=${limit}`);
+/** Mark these read, or all of them when ids is left out. */
+export const markNotificationsRead = (ids?: string[]) =>
+  sendJSON<{ unread: number }>("/notifications/read", "POST", ids ? { ids } : {});

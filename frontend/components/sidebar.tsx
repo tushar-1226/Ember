@@ -7,6 +7,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
 import { getChats, getLoops, type ChatSummary } from "@/lib/api";
 import { dueGroup, LOOPS_CHANGED } from "@/lib/commitments";
+import { NotificationBell, NotificationToast, useNotifications } from "@/components/notifications";
 import { CommandPalette, openCommandPalette } from "@/components/command-palette";
 
 /* --- Inline icons (no external icon lib) ------------------------------------ */
@@ -185,6 +186,8 @@ export function Sidebar({
     return () => window.removeEventListener(LOOPS_CHANGED, refresh);
   }, [status]);
 
+  const notes = useNotifications(status === "authenticated" ? session?.user?.email || "account" : null);
+
   const chats = chatsProp ?? ownChats;
   const newChat = onNewChat ?? (() => router.push("/reflect?new=1"));
   const selectChat = onSelectChat ?? ((id: string) => router.push(`/reflect?chat=${encodeURIComponent(id)}`));
@@ -336,10 +339,10 @@ export function Sidebar({
         <Link
           href="/settings"
           onClick={() => setOpen(false)}
-          className="flex flex-1 items-center gap-2.5 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-raised/60"
+          className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-raised/60"
           title="Settings"
         >
-          <span className="grid h-7 w-7 place-items-center overflow-hidden rounded-full bg-raised text-xs font-semibold text-foreground">
+          <span className="grid h-7 w-7 shrink-0 place-items-center overflow-hidden rounded-full bg-raised text-xs font-semibold text-foreground">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             {user.imageUrl ? <img src={user.imageUrl} alt="" className="h-full w-full object-cover" /> : user.firstName}
           </span>
@@ -348,7 +351,13 @@ export function Sidebar({
             <p className="text-[11px] text-faint">Settings</p>
           </div>
         </Link>
-        <div className="pl-2">
+        <div className="flex items-center gap-0.5 pl-2">
+          <NotificationBell
+            items={notes.items}
+            unread={notes.unread}
+            onOpen={notes.markAllRead}
+            onNavigate={() => setOpen(false)}
+          />
           <button
             onClick={() => signOut({ callbackUrl: "/login" })}
             className="grid h-8 w-8 place-items-center rounded-lg text-faint transition-colors hover:bg-raised/60 hover:text-foreground"
@@ -365,6 +374,7 @@ export function Sidebar({
   return (
     <>
       <CommandPalette chats={chats} onSelectChat={selectChat} onNewChat={newChat} />
+      <NotificationToast note={notes.toast} onClose={notes.dismissToast} />
 
       {/* Mobile open button */}
       <button
