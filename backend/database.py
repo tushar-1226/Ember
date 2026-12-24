@@ -32,6 +32,9 @@ class User(Base):
     reply_style = Column(String, nullable=True)
     # When the user finished or skipped the welcome steps.
     onboarded_at = Column(DateTime, nullable=True)
+    # When the password last changed. Sessions issued before it are refused
+    # (agent/auth.py), so a reset signs every other device out.
+    password_changed_at = Column(DateTime, nullable=True)
 
 class SemanticFact(Base):
     __tablename__ = "semantic_facts"
@@ -397,6 +400,19 @@ class CalendarExport(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
+class PasswordReset(Base):
+    """A password reset link that was emailed (agent/password_reset.py).
+    Only the token's SHA-256 is kept. Single use, short-lived, and a newer
+    request retires the older ones."""
+    __tablename__ = "password_resets"
+    id = Column(String, primary_key=True)
+    user_id = Column(String, index=True, nullable=False)
+    token_hash = Column(String, unique=True, index=True, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True)
+
+
 class ServerKey(Base):
     """Keys the server makes for itself on first use (the Web Push VAPID pair),
     so they survive restarts without a manual step. An env var wins over a row."""
@@ -539,6 +555,7 @@ def _add_new_columns():
         conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name VARCHAR"))
         conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS reply_style VARCHAR"))
         conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS onboarded_at TIMESTAMP"))
+        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMP"))
         conn.execute(text("ALTER TABLE open_loops ADD COLUMN IF NOT EXISTS remind_at TIMESTAMP"))
         conn.execute(text("ALTER TABLE open_loops ADD COLUMN IF NOT EXISTS reminded_at TIMESTAMP"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_open_loops_remind_at ON open_loops (remind_at)"))

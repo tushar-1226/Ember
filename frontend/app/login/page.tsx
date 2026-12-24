@@ -143,7 +143,7 @@ export default function LoginPage() {
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between">
               <label className="text-sm font-medium text-foreground">Password</label>
-              <Link href="#" className="text-xs text-muted hover:text-ember-amber transition-colors">
+              <Link href="/forgot-password" className="text-xs text-muted hover:text-ember-amber transition-colors">
                 Forgot password?
               </Link>
             </div>

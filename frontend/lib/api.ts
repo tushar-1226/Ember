@@ -1188,3 +1188,26 @@ export const removeCalendarFeed = (id: string) =>
 export const getAgenda = (days = 1) => getJSON<Agenda>(`/calendar/agenda?days=${days}`);
 export const createCalendarExport = () => sendJSON<{ url: string }>("/calendar/export", "POST");
 export const disableCalendarExport = () => sendJSON<{ status: string }>("/calendar/export", "DELETE");
+
+// ---------------------------------------------------------------------------
+// Forgot password  (no session: these run signed out)
+// ---------------------------------------------------------------------------
+async function publicPost<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const detail = await res.json().catch(() => null);
+    throw new Error(detail?.detail || "Something went wrong. Try again.");
+  }
+  return res.json() as Promise<T>;
+}
+
+/** Ask for a reset link. The answer is the same whether or not the account exists. */
+export const requestPasswordReset = (email: string) => publicPost<{ status: string }>("/auth/password/forgot", { email });
+export const checkPasswordReset = (token: string) =>
+  publicPost<{ valid: boolean; email?: string }>("/auth/password/check", { token });
+export const resetPassword = (token: string, password: string) =>
+  publicPost<{ status: string }>("/auth/password/reset", { token, password });

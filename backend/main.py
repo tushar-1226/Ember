@@ -131,6 +131,55 @@ async def register(req: RegisterRequest, request: Request):
         db.commit()
         return {"id": user.id, "email": user.email}
 
+class PasswordForgotRequest(BaseModel):
+    email: str
+
+
+class PasswordTokenRequest(BaseModel):
+    token: str
+
+
+class PasswordResetRequest(BaseModel):
+    token: str
+    password: str
+
+
+@app.post("/auth/password/forgot")
+async def password_forgot(req: PasswordForgotRequest, request: Request):
+    """Email a reset link, if the address has an account. The answer is the
+    same either way, and arrives before the email is even built."""
+    from agent.password_reset import request as start_reset
+    email = req.email.strip().lower()
+    if len(email) > 320 or not EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="Enter a valid email address.")
+    await start_reset(email, request.client.host if request.client else "unknown")
+    return {"status": "sent"}
+
+
+@app.post("/auth/password/check")
+async def password_check(req: PasswordTokenRequest):
+    """Whether a reset link still works, for the reset page to say so up front."""
+    from agent.password_reset import check
+    return check(req.token)
+
+
+@app.post("/auth/password/reset")
+async def password_reset(req: PasswordResetRequest):
+    from agent.password_reset import notify_changed, reset
+    from agent import ratelimit
+    if len(req.password) < 8:
+        raise HTTPException(status_code=400, detail="Password must be at least 8 characters.")
+    if len(req.password) > MAX_PASSWORD_CHARS:
+        raise HTTPException(status_code=400, detail=f"Password must be at most {MAX_PASSWORD_CHARS} characters.")
+    email = reset(req.token, req.password)
+    if not email:
+        raise HTTPException(status_code=400, detail="This link has expired or was already used. Ask for a new one.")
+    # A forgotten password often follows a run of wrong guesses.
+    ratelimit.clear(ratelimit.login_key(email))
+    await notify_changed(email)
+    return {"status": "changed"}
+
+
 @app.post("/auth/login")
 async def login(req: LoginRequest):
     """Verify credentials for NextAuth's Credentials provider.
@@ -215,7 +264,7 @@ async def delete_account(user_id: str = Depends(get_current_user)):
         SemanticFact, ProceduralWorkflow, MemoryEmbedding, DocumentChunk,
         Resurfacing, UserConnection, AmbientEvent, FlowerSettings, OpenLoop,
         ApiKey, CliAuthRequest, WeeklyReflection, PrivacySettings, Decision, WellbeingCheckin,
-        ReminderSettings, Notification, PushSubscription, WeeklyReview,
+        PasswordReset, ReminderSettings, Notification, PushSubscription, WeeklyReview,
         CalendarFeed, CalendarEvent, CalendarExport,
     )
     with SessionLocal() as db:
@@ -249,6 +298,7 @@ async def delete_account(user_id: str = Depends(get_current_user)):
         db.query(CalendarEvent).filter(CalendarEvent.user_id == user_id).delete(synchronize_session=False)
         db.query(CalendarFeed).filter(CalendarFeed.user_id == user_id).delete(synchronize_session=False)
         db.query(CalendarExport).filter(CalendarExport.user_id == user_id).delete(synchronize_session=False)
+        db.query(PasswordReset).filter(PasswordReset.user_id == user_id).delete(synchronize_session=False)
         db.query(User).filter(User.id == user_id).delete(synchronize_session=False)
         db.commit()
     return {"status": "success"}

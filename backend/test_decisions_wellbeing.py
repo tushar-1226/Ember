@@ -28,6 +28,7 @@ from database import (
     OpenLoop, PrivacySettings, ProceduralWorkflow, Project, Resurfacing, SemanticFact, TokenUsage, UploadedFile,
     User, UserConnection, UserProfile, WeeklyReflection, WellbeingCheckin,
     ReminderSettings, Notification, PushSubscription, WeeklyReview, CalendarFeed, CalendarEvent, CalendarExport,
+    PasswordReset,
 )
 import main
 import agent.brief as brief
@@ -65,7 +66,7 @@ def install_db():
               PrivacySettings, ProceduralWorkflow, Project, Resurfacing, SemanticFact, TokenUsage, UploadedFile,
               User, UserConnection, UserProfile, WeeklyReflection, WellbeingCheckin,
               ReminderSettings, Notification, PushSubscription, WeeklyReview,
-              CalendarFeed, CalendarEvent, CalendarExport]
+              CalendarFeed, CalendarEvent, CalendarExport, PasswordReset]
     Base.metadata.create_all(bind=engine, tables=[t.__table__ for t in tables])
     with engine.begin() as conn:  # pgvector tables, without the vector type SQLite lacks
         for t in ("memory_embeddings", "document_chunks"):

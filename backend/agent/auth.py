@@ -100,7 +100,49 @@ def verify_token(token: str) -> str:
     # third parties; it must never work as a session.
     if data.get("typ") is not None:
         raise HTTPException(status_code=401, detail="Authentication failed.")
+    if _issued_before_password_change(data["sub"], data.get("iat")):
+        raise HTTPException(status_code=401, detail="Authentication failed.")
     return data["sub"]
+
+
+# user_id -> (checked at, password_changed_at as epoch seconds or None).
+# Kept briefly so a session check isn't a database read on every request;
+# the process that does a reset forgets its entry at once, others within
+# PASSWORD_CHANGE_CACHE_SECONDS.
+_password_changes: dict = {}
+PASSWORD_CHANGE_CACHE_SECONDS = 30
+
+
+def forget_password_change(user_id: str) -> None:
+    _password_changes.pop(user_id, None)
+
+
+def _issued_before_password_change(user_id: str, iat) -> bool:
+    """A session minted before the password last changed is no longer good:
+    a reset signs every other device out."""
+    import time
+    now = time.time()
+    cached = _password_changes.get(user_id)
+    if cached and now - cached[0] < PASSWORD_CHANGE_CACHE_SECONDS:
+        changed = cached[1]
+    else:
+        try:
+            from database import SessionLocal, User
+            with SessionLocal() as db:
+                row = db.query(User.password_changed_at).filter(User.id == user_id).first()
+            changed = row[0].replace(tzinfo=timezone.utc).timestamp() if row and row[0] else None
+        except Exception as e:
+            # Without the database every request fails anyway; don't add a
+            # second, misleading error on top.
+            print(f"Password-change check skipped: {type(e).__name__}")
+            return False
+        _password_changes[user_id] = (now, changed)
+    if changed is None:
+        return False
+    try:
+        return iat is None or float(iat) < changed
+    except (TypeError, ValueError):
+        return True
 
 
 def decode_jwt(token: str) -> dict:
