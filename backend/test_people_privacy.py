@@ -25,7 +25,7 @@ import database
 from database import (
     Base, ApiKey, ChatMessage, ChatSession, OpenLoop, PrivacySettings, ProceduralWorkflow,
     SemanticFact, UploadedFile, UserConnection, UserProfile, AmbientEvent, WeeklyReflection, Decision, WellbeingCheckin,
-    WeeklyReview,
+    WeeklyReview, CalendarFeed, CalendarEvent, CalendarExport,
 )
 import main
 import agent.brief as brief
@@ -55,7 +55,7 @@ def install_db():
     Base.metadata.create_all(bind=engine, tables=[t.__table__ for t in (
         ApiKey, ChatMessage, ChatSession, OpenLoop, PrivacySettings, ProceduralWorkflow, SemanticFact,
         UploadedFile, UserConnection, UserProfile, AmbientEvent, WeeklyReflection, Decision, WellbeingCheckin,
-        WeeklyReview,
+        WeeklyReview, CalendarFeed, CalendarEvent, CalendarExport,
     )])
     # pgvector's column type doesn't exist in SQLite; a plain table is enough
     # for the deletes under test.

@@ -395,6 +395,19 @@ def to_clear(user_id: str, now: Optional[datetime] = None) -> List[Dict[str, Any
     return (overdue + undated)[:20]
 
 
+def _coming_up(user_id: str, week: date, this_week: date) -> List[Dict[str, Any]]:
+    """The calendar for the week after the reviewed one, while it's still
+    ahead: what the priorities have to fit around."""
+    nxt = week + timedelta(days=7)
+    if nxt < this_week:
+        return []
+    try:
+        from agent.calendar_feeds import events_between
+        return events_between(user_id, nxt, nxt + timedelta(days=7))[:40]
+    except Exception:
+        return []
+
+
 def overview(user_id: str, week: Optional[date] = None, now: Optional[datetime] = None) -> Dict[str, Any]:
     from agent.decisions import due_for_review
 
@@ -424,6 +437,7 @@ def overview(user_id: str, week: Optional[date] = None, now: Optional[datetime] 
         "reflection": reflection_for(user_id, week),
         "to_clear": to_clear(user_id, now) if week >= this_week - timedelta(days=7) else [],
         "decisions_due": due_for_review(user_id, now) if week >= this_week - timedelta(days=7) else [],
+        "coming_up": _coming_up(user_id, week, this_week),
         "streak": streak(user_id, today),
         "history": history(user_id),
     }

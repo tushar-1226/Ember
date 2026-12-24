@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 
 from database import (
     WeeklyReview,
+    CalendarFeed,
     SessionLocal,
     ApiKey,
     Decision,
@@ -219,6 +220,13 @@ def processing() -> List[Dict[str, str]]:
             "detail": f"Memories are turned into search vectors by {embeddings.EMBED_MODEL} at {_host(embeddings.NIM_BASE_URL)}.",
         })
     out.append({
+        "what": "Calendar",
+        "detail": (
+            "Only calendars you add. Ember fetches them every 30 minutes and keeps each event's title, place and "
+            "time, from a week back to two months ahead. The next seven days go to the chat model with your message."
+        ),
+    })
+    out.append({
         "what": "Notifications",
         "detail": (
             "Off until you turn them on for a device. Reminders then travel through that browser's push "
@@ -266,6 +274,7 @@ def summary(user_id: str) -> Dict[str, Any]:
             "decisions": db.query(Decision).filter(Decision.user_id == user_id).count(),
             "checkins": db.query(WellbeingCheckin).filter(WellbeingCheckin.user_id == user_id).count(),
             "reviews": db.query(WeeklyReview).filter(WeeklyReview.user_id == user_id).count(),
+            "calendars": db.query(CalendarFeed).filter(CalendarFeed.user_id == user_id).count(),
             "chats": sessions.count(),
             "messages": db.query(ChatMessage).filter(ChatMessage.session_id.in_(sessions.subquery().select())).count(),
             "files": db.query(UploadedFile).filter(UploadedFile.user_id == user_id).count(),

@@ -256,6 +256,18 @@ def _weekly_priorities(user_id, config) -> str:
         return ""
 
 
+def _calendar(user_id, config) -> str:
+    """The next seven days of the user's connected calendars."""
+    if config.get("configurable", {}).get("as_of"):
+        return ""
+    try:
+        from agent.calendar_feeds import prompt_block
+        return prompt_block(user_id)
+    except Exception as e:
+        print(f"  Calendar lookup failed (non-fatal): {e}")
+        return ""
+
+
 def _local_time(user_id, config) -> str:
     """The user's own clock, for "remind me at 5" (agent/reminders.py)."""
     cfg = config.get("configurable", {}) or {}
@@ -378,6 +390,7 @@ def call_model(state: State, config: RunnableConfig):
                 + _own_settings(user_id)
                 + _open_commitments(user_id, config)
                 + _weekly_priorities(user_id, config)
+                + _calendar(user_id, config)
                 + _local_time(user_id, config)
                 + memory_context
     )

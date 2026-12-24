@@ -354,6 +354,49 @@ class PushSubscription(Base):
     last_sent_at = Column(DateTime, nullable=True)
 
 
+class CalendarFeed(Base):
+    """A calendar the user subscribed Ember to, by its secret iCal link
+    (agent/calendar_feeds.py). The link is a password to the calendar, so it
+    is stored encrypted with a key derived from AUTH_SECRET."""
+    __tablename__ = "calendar_feeds"
+    id = Column(String, primary_key=True)
+    user_id = Column(String, index=True, nullable=False)
+    label = Column(String)
+    host = Column(String)                  # shown in place of the link
+    url_encrypted = Column(Text, nullable=False)
+    enabled = Column(Boolean, default=True)
+    last_synced_at = Column(DateTime, nullable=True)
+    last_error = Column(String, nullable=True)
+    event_count = Column(Integer, default=0)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class CalendarEvent(Base):
+    """One occurrence of an event from a feed, inside the window Ember keeps
+    (a week back, two months ahead). Rebuilt on every sync. Only what Ember
+    uses is kept: no descriptions, no attendees."""
+    __tablename__ = "calendar_events"
+    id = Column(String, primary_key=True)
+    user_id = Column(String, index=True, nullable=False)
+    feed_id = Column(String, index=True, nullable=False)
+    title = Column(String)
+    location = Column(String, nullable=True)
+    # Timed events: naive UTC. All-day events: the local date at 00:00, and
+    # all_day set, since a date has no time zone.
+    starts_at = Column(DateTime, index=True)
+    ends_at = Column(DateTime)
+    all_day = Column(Boolean, default=False)
+
+
+class CalendarExport(Base):
+    """The secret link to the user's own feed of commitments, for their
+    calendar app. Only the token's SHA-256 is kept."""
+    __tablename__ = "calendar_exports"
+    user_id = Column(String, primary_key=True)
+    token_hash = Column(String, unique=True, index=True, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
 class ServerKey(Base):
     """Keys the server makes for itself on first use (the Web Push VAPID pair),
     so they survive restarts without a manual step. An env var wins over a row."""

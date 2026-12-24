@@ -8,7 +8,8 @@ Two kinds:
   Commitments page, or by asking in chat ("remind me at 5 to call Neha"),
   which the agent turns into a set_reminder call.
 - A morning summary: at the user's chosen hour, in their own time zone, what's
-  due today and what's overdue. Only on days there is something, and only
+  on their calendar today (agent/calendar_feeds.py), what's due and what's
+  overdue. Only on days there is something, and only
   within a few hours of that hour, so a server that was down all morning
   doesn't send "good morning" at 11 at night.
 
@@ -379,7 +380,18 @@ async def sweep_once(now: Optional[datetime] = None, send=None) -> Dict[str, int
             continue
         end_of_today = to_utc(local.replace(hour=23, minute=59, second=59, microsecond=0), c["timezone"])
         text = digest_text(c["user_id"], end_of_today, now)
-        if text:
+        try:
+            from agent.calendar_feeds import today_line
+            cal = today_line(c["user_id"], now)
+        except Exception:
+            cal = None  # the summary still helps without the calendar
+        if cal:
+            events = f"{cal[0]} {'event' if cal[0] == 1 else 'events'}"
+            title = f"Today: {events}" + (", " + text[0].removeprefix("Commitments: ") if text else "")
+            body = cal[1] + (f". Commitments: {text[1]}" if text else "")
+            await notify(c["user_id"], "digest", title, body, "/today", send=send)
+            sent["digests"] += 1
+        elif text:
             await notify(c["user_id"], "digest", text[0], text[1], "/commitments", send=send)
             sent["digests"] += 1
 

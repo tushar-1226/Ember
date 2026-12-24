@@ -27,7 +27,7 @@ from database import (
     Base, AmbientEvent, ApiKey, ChatMessage, ChatSession, CliAuthRequest, Decision, DocumentChunk, FlowerSettings,
     OpenLoop, PrivacySettings, ProceduralWorkflow, Project, Resurfacing, SemanticFact, TokenUsage, UploadedFile,
     User, UserConnection, UserProfile, WeeklyReflection, WellbeingCheckin,
-    ReminderSettings, Notification, PushSubscription, WeeklyReview,
+    ReminderSettings, Notification, PushSubscription, WeeklyReview, CalendarFeed, CalendarEvent, CalendarExport,
 )
 import main
 import agent.brief as brief
@@ -56,6 +56,7 @@ def check(label, cond):
 import agent.reminders as reminders_mod
 import agent.push as push_mod
 import agent.weekly_review as review_mod
+import agent.calendar_feeds as calendar_mod
 
 
 def install_db():
@@ -63,7 +64,8 @@ def install_db():
     tables = [AmbientEvent, ApiKey, ChatMessage, ChatSession, CliAuthRequest, Decision, FlowerSettings, OpenLoop,
               PrivacySettings, ProceduralWorkflow, Project, Resurfacing, SemanticFact, TokenUsage, UploadedFile,
               User, UserConnection, UserProfile, WeeklyReflection, WellbeingCheckin,
-              ReminderSettings, Notification, PushSubscription, WeeklyReview]
+              ReminderSettings, Notification, PushSubscription, WeeklyReview,
+              CalendarFeed, CalendarEvent, CalendarExport]
     Base.metadata.create_all(bind=engine, tables=[t.__table__ for t in tables])
     with engine.begin() as conn:  # pgvector tables, without the vector type SQLite lacks
         for t in ("memory_embeddings", "document_chunks"):
@@ -72,7 +74,7 @@ def install_db():
                               "chunk_index INTEGER, text TEXT)"))
     SessionLocal = sessionmaker(bind=engine)
     for mod in (database, main, loops, brief, people, privacy, memory, decisions, wellbeing, reflection,
-                reminders_mod, push_mod, review_mod):
+                reminders_mod, push_mod, review_mod, calendar_mod):
         mod.SessionLocal = SessionLocal
     return SessionLocal, engine
 
@@ -221,6 +223,8 @@ def run():
     check("export includes reminder settings and notifications",
           "reminder_settings" in export and isinstance(export.get("notifications"), list))
     check("export includes weekly reviews", isinstance(export.get("weekly_reviews"), list))
+    check("export names calendars without their secret links",
+          export.get("calendars") == {"feeds": [], "commitments_feed_on": False})
     client.put("/review", json={"week": review_mod.monday_of(review_mod.local_today(USER)).isoformat(),
                                 "went_well": "A note"})
     check("Privacy Center counts weekly reviews", client.get("/privacy").json()["counts"]["reviews"] == 1)
@@ -230,7 +234,7 @@ def run():
     with SessionLocal() as db:
         leftovers = {t.__name__: db.query(t).filter(getattr(t, "user_id") == USER).count()
                      for t in (Decision, WellbeingCheckin, PrivacySettings, WeeklyReflection,
-                               WeeklyReview, Notification, PushSubscription)}
+                               WeeklyReview, Notification, PushSubscription, CalendarFeed, CalendarEvent)}
         others = db.query(WellbeingCheckin).filter(WellbeingCheckin.user_id == OTHER).count()
     check("account deletion leaves nothing behind", all(v == 0 for v in leftovers.values()))
     check("and touches no one else", others == 1)

@@ -568,6 +568,7 @@ export type PrivacySummary = {
     decisions: number;
     checkins: number;
     reviews: number;
+    calendars: number;
     chats: number;
     messages: number;
     files: number;
@@ -1128,6 +1129,8 @@ export type WeeklyReviewOverview = {
   reflection: { summary: string; created_at: string } | null;
   to_clear: OpenLoop[];
   decisions_due: Decision[];
+  /** The calendar for the week after the reviewed one. */
+  coming_up: CalendarEventItem[];
   streak: number;
   history: { week_start: string; label: string; completed: boolean; intentions: number }[];
   reflection_written?: boolean;
@@ -1146,3 +1149,42 @@ export const getWeeklyReview = (week?: string) =>
 export const saveWeeklyReview = (u: WeeklyReviewUpdate) => sendJSON<WeeklyReviewOverview>("/review", "PUT", u);
 export const writeWeekReflection = (week: string) =>
   sendJSON<WeeklyReviewOverview>("/review/reflection", "POST", { week });
+
+// ---------------------------------------------------------------------------
+// Calendar  (task: the user's schedule in, commitments out, by iCal link)
+// ---------------------------------------------------------------------------
+export type CalendarFeedInfo = {
+  id: string;
+  label: string;
+  host: string;
+  last_synced_at: string | null;
+  last_error: string | null;
+  event_count: number;
+};
+
+export type CalendarEventItem = {
+  id: string;
+  title: string;
+  location: string | null;
+  all_day: boolean;
+  /** The local day it's listed under, YYYY-MM-DD. */
+  day: string;
+  start_local: string;
+  end_local: string;
+  /** Local "HH:MM", or null for all-day. */
+  time: string | null;
+  calendar: string | null;
+};
+
+export type Agenda = { today: string; timezone: string | null; events: CalendarEventItem[]; feeds: number };
+
+export const getCalendar = () => getJSON<{ feeds: CalendarFeedInfo[]; export_enabled: boolean }>("/calendar");
+export const addCalendarFeed = (url: string, label?: string) =>
+  sendJSON<CalendarFeedInfo>("/calendar/feeds", "POST", { url, label: label || null });
+export const syncCalendarFeed = (id: string) =>
+  sendJSON<CalendarFeedInfo>(`/calendar/feeds/${encodeURIComponent(id)}/sync`, "POST");
+export const removeCalendarFeed = (id: string) =>
+  sendJSON<{ status: string }>(`/calendar/feeds/${encodeURIComponent(id)}`, "DELETE");
+export const getAgenda = (days = 1) => getJSON<Agenda>(`/calendar/agenda?days=${days}`);
+export const createCalendarExport = () => sendJSON<{ url: string }>("/calendar/export", "POST");
+export const disableCalendarExport = () => sendJSON<{ status: string }>("/calendar/export", "DELETE");

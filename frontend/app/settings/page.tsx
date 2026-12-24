@@ -19,7 +19,14 @@ import {
   updateReminderSettings,
   removePushDevice,
   sendTestNotification,
+  getCalendar,
+  addCalendarFeed,
+  syncCalendarFeed,
+  removeCalendarFeed,
+  createCalendarExport,
+  disableCalendarExport,
   type ApiKeyRecord,
+  type CalendarFeedInfo,
   type ReminderSettings,
   type ModelInfo,
   type TokenStat,
@@ -72,6 +79,12 @@ const Icon = {
   reminders: (p: IconProps) => (
     <svg viewBox="0 0 24 24" fill="none" width="22" height="22" className={p.className}>
       <path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
+  calendar: (p: IconProps) => (
+    <svg viewBox="0 0 24 24" fill="none" width="22" height="22" className={p.className}>
+      <rect x="3.5" y="5" width="17" height="15" rx="2" stroke="currentColor" strokeWidth="2" />
+      <path d="M3.5 10h17M8 3v4M16 3v4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
     </svg>
   ),
   account: (p: IconProps) => (
@@ -147,6 +160,7 @@ const Icon = {
 type SectionKey =
   | "general"
   | "reminders"
+  | "calendar"
   | "account"
   | "privacy"
   | "billing"
@@ -157,6 +171,7 @@ type SectionKey =
 const NAV: { key: SectionKey; label: string; Icon: (p: IconProps) => ReactNode }[] = [
   { key: "general", label: "General", Icon: Icon.general },
   { key: "reminders", label: "Reminders", Icon: Icon.reminders },
+  { key: "calendar", label: "Calendar", Icon: Icon.calendar },
   { key: "account", label: "Account", Icon: Icon.account },
   { key: "privacy", label: "Privacy", Icon: Icon.privacy },
   { key: "billing", label: "Billing", Icon: Icon.billing },
@@ -746,6 +761,220 @@ function RemindersSection() {
   );
 }
 
+const ICAL_HELP: { name: string; steps: string }[] = [
+  { name: "Google Calendar", steps: "On the web: Settings, pick the calendar, Integrate calendar, then copy \"Secret address in iCal format\"." },
+  { name: "Outlook", steps: "Settings, Calendar, Shared calendars, Publish a calendar, choose \"Can view all details\", then copy the ICS link." },
+  { name: "Apple iCloud", steps: "In Calendar, share the calendar, turn on Public Calendar, then copy the link (it starts with webcal://)." },
+  { name: "Proton Calendar", steps: "Settings, Calendars, Share, then create a link to share with anyone and copy it." },
+];
+
+function CalendarSection() {
+  const [feeds, setFeeds] = useState<CalendarFeedInfo[] | null>(null);
+  const [exportOn, setExportOn] = useState(false);
+  const [exportUrl, setExportUrl] = useState<string | null>(null);
+  const [url, setUrl] = useState("");
+  const [label, setLabel] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    getCalendar()
+      .then((c) => {
+        setFeeds(c.feeds);
+        setExportOn(c.export_enabled);
+      })
+      .catch(() => setError("Couldn't load your calendars."));
+  }, []);
+
+  async function run(key: string, fn: () => Promise<void>) {
+    setBusy(key);
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Something went wrong. Try again.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const add = () =>
+    run("add", async () => {
+      const f = await addCalendarFeed(url.trim(), label.trim() || undefined);
+      setFeeds((prev) => [...(prev ?? []), f]);
+      setUrl("");
+      setLabel("");
+    });
+
+  const sync = (id: string) =>
+    run(`sync-${id}`, async () => {
+      const f = await syncCalendarFeed(id);
+      setFeeds((prev) => (prev ?? []).map((x) => (x.id === id ? f : x)));
+    });
+
+  const remove = (f: CalendarFeedInfo) =>
+    run(`remove-${f.id}`, async () => {
+      if (!window.confirm(`Stop following ${f.label}? Its events leave Ember.`)) return;
+      await removeCalendarFeed(f.id);
+      setFeeds((prev) => (prev ?? []).filter((x) => x.id !== f.id));
+    });
+
+  const makeLink = () =>
+    run("export", async () => {
+      const { url: link } = await createCalendarExport();
+      setExportUrl(link);
+      setExportOn(true);
+      setCopied(false);
+    });
+
+  const turnOff = () =>
+    run("export-off", async () => {
+      await disableCalendarExport();
+      setExportOn(false);
+      setExportUrl(null);
+    });
+
+  const isLocal = exportUrl ? /\/\/(localhost|127\.|\[::1\])/.test(exportUrl) : false;
+
+  return (
+    <>
+      <SectionTitle>Calendar</SectionTitle>
+      <p className="-mt-2 mb-2 text-[13px] leading-relaxed text-muted">
+        Add a calendar by its secret iCal link. Ember checks it every 30 minutes and keeps each event&apos;s title,
+        place and time. Your schedule then shows on Today, in the morning summary and the weekly review, and Ember
+        knows it in chats. Ember can read calendars but not change them.
+      </p>
+      {error && <p className="mb-2 text-[13px] text-foreground">{error}</p>}
+
+      {feeds === null ? (
+        !error && <p className="py-6 text-[13px] text-faint">Loading…</p>
+      ) : (
+        <>
+          {feeds.map((f) => (
+            <Row
+              key={f.id}
+              label={f.label}
+              hint={
+                f.last_error ? (
+                  <span className="text-foreground">{f.last_error}</span>
+                ) : (
+                  `${f.host} · ${f.event_count} ${f.event_count === 1 ? "event" : "events"}${
+                    f.last_synced_at ? ` · checked ${fmtDeviceDate(f.last_synced_at)}` : ""
+                  }`
+                )
+              }
+            >
+              <div className="flex gap-2">
+                <DangerButton disabled={busy !== null} onClick={() => sync(f.id)}>
+                  {busy === `sync-${f.id}` ? "Checking…" : "Check now"}
+                </DangerButton>
+                <DangerButton disabled={busy !== null} onClick={() => remove(f)}>
+                  Remove
+                </DangerButton>
+              </div>
+            </Row>
+          ))}
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (url.trim()) add();
+            }}
+            className="border-b border-border-soft py-5"
+          >
+            <p className="text-sm font-medium text-foreground">Add a calendar</p>
+            <p className="mt-1 text-[13px] text-muted">The link is like a password to the calendar. Ember stores it encrypted.</p>
+            <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+              <input
+                type="url"
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                placeholder="https://… or webcal://…"
+                autoComplete="off"
+                spellCheck={false}
+                aria-label="iCal link"
+                className="min-w-0 flex-1 rounded-lg border border-border-soft bg-raised px-3 py-2 text-sm text-foreground outline-none placeholder:text-faint focus:border-border"
+              />
+              <input
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
+                placeholder="Name (optional)"
+                maxLength={80}
+                aria-label="Calendar name"
+                className="rounded-lg border border-border-soft bg-raised px-3 py-2 text-sm text-foreground outline-none placeholder:text-faint focus:border-border sm:w-40"
+              />
+              <DangerButton disabled={busy !== null || !url.trim()}>{busy === "add" ? "Checking…" : "Add"}</DangerButton>
+            </div>
+            <details className="mt-3 text-[13px] text-muted">
+              <summary className="cursor-pointer text-faint hover:text-foreground">Where do I find the iCal link?</summary>
+              <ul className="mt-2 space-y-1.5">
+                {ICAL_HELP.map((h) => (
+                  <li key={h.name}>
+                    <span className="text-foreground">{h.name}:</span> {h.steps}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          </form>
+
+          <div className="mt-8">
+            <SectionTitle>Commitments in your calendar</SectionTitle>
+            <p className="-mt-2 mb-2 text-[13px] leading-relaxed text-muted">
+              A private link your calendar app can subscribe to: due dates show as all-day events, reminders as timed
+              ones. Anyone with the link can see them, so keep it to yourself.
+            </p>
+            <Row
+              label={exportOn ? "On" : "Off"}
+              hint={
+                exportUrl
+                  ? "Copy it now: for your safety Ember can't show this link again, only make a new one."
+                  : exportOn
+                    ? "Lost the link? Make a new one; the old one stops working."
+                    : "Make a link, then add it to your calendar app as a subscription (\"From URL\")."
+              }
+            >
+              <div className="flex gap-2">
+                <DangerButton disabled={busy !== null} onClick={makeLink}>
+                  {exportOn ? "New link" : "Make a link"}
+                </DangerButton>
+                {exportOn && (
+                  <DangerButton disabled={busy !== null} onClick={turnOff}>
+                    Turn off
+                  </DangerButton>
+                )}
+              </div>
+            </Row>
+            {exportUrl && (
+              <div className="mt-3 rounded-xl border border-border-soft bg-surface p-4">
+                <p className="break-all font-mono text-[12px] text-foreground">{exportUrl}</p>
+                <div className="mt-3 flex items-center gap-3">
+                  <DangerButton
+                    onClick={() =>
+                      navigator.clipboard
+                        .writeText(exportUrl)
+                        .then(() => setCopied(true))
+                        .catch(() => setError("Couldn't copy. Select the link and copy it."))
+                    }
+                  >
+                    {copied ? "Copied" : "Copy"}
+                  </DangerButton>
+                  {isLocal && (
+                    <p className="text-[12px] text-muted">
+                      This server is on your own computer, so online calendars can&apos;t reach the link until Ember
+                      runs at a public address.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+
 function TrustedDevices() {
   const [devices, setDevices] = useState<ApiKeyRecord[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1161,6 +1390,7 @@ function ConnectorsSection() {
 const SECTIONS: Record<SectionKey, () => ReactNode> = {
   general: GeneralSection,
   reminders: RemindersSection,
+  calendar: CalendarSection,
   account: AccountSection,
   privacy: PrivacySection,
   billing: BillingSection,

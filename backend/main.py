@@ -50,6 +50,10 @@ async def lifespan(app: FastAPI):
     from agent.reflection import weekly_reflection_background_task
     app.state.reflection_task = asyncio.create_task(weekly_reflection_background_task())
 
+    # Calendars the user subscribed to by iCal link (agent/calendar_feeds.py)
+    from agent.calendar_feeds import calendar_background_task
+    app.state.calendar_task = asyncio.create_task(calendar_background_task())
+
     # Reminders on commitments and the morning summary (agent/reminders.py)
     from agent.reminders import reminders_background_task
     app.state.reminders_task = asyncio.create_task(reminders_background_task())
@@ -212,6 +216,7 @@ async def delete_account(user_id: str = Depends(get_current_user)):
         Resurfacing, UserConnection, AmbientEvent, FlowerSettings, OpenLoop,
         ApiKey, CliAuthRequest, WeeklyReflection, PrivacySettings, Decision, WellbeingCheckin,
         ReminderSettings, Notification, PushSubscription, WeeklyReview,
+        CalendarFeed, CalendarEvent, CalendarExport,
     )
     with SessionLocal() as db:
         session_ids = [r[0] for r in db.query(ChatSession.id).filter(ChatSession.user_id == user_id).all()]
@@ -241,6 +246,9 @@ async def delete_account(user_id: str = Depends(get_current_user)):
         db.query(Notification).filter(Notification.user_id == user_id).delete(synchronize_session=False)
         db.query(PushSubscription).filter(PushSubscription.user_id == user_id).delete(synchronize_session=False)
         db.query(WeeklyReview).filter(WeeklyReview.user_id == user_id).delete(synchronize_session=False)
+        db.query(CalendarEvent).filter(CalendarEvent.user_id == user_id).delete(synchronize_session=False)
+        db.query(CalendarFeed).filter(CalendarFeed.user_id == user_id).delete(synchronize_session=False)
+        db.query(CalendarExport).filter(CalendarExport.user_id == user_id).delete(synchronize_session=False)
         db.query(User).filter(User.id == user_id).delete(synchronize_session=False)
         db.commit()
     return {"status": "success"}
@@ -1454,6 +1462,102 @@ async def weekly_review_reflection(payload: ReviewReflectionRequest, user_id: st
     return out
 
 
+# ---- Calendar ----
+
+CALENDAR_ADDS_PER_HOUR = 10
+
+
+def _feed_error(e: Exception) -> HTTPException:
+    return HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/calendar")
+async def get_calendar(user_id: str = Depends(get_current_user)):
+    """Connected calendars, and whether the commitments feed is on."""
+    from agent.calendar_feeds import export_enabled, list_feeds
+    return {"feeds": list_feeds(user_id), "export_enabled": export_enabled(user_id)}
+
+
+class CalendarFeedRequest(BaseModel):
+    url: str
+    label: Optional[str] = None
+
+
+@app.post("/calendar/feeds", status_code=201)
+async def add_calendar_feed(payload: CalendarFeedRequest, user_id: str = Depends(get_current_user)):
+    """Check an iCal link and start following it."""
+    from agent import ratelimit
+    from agent.calendar_feeds import FeedError, add_feed
+    key = f"rl:calendar-add:{user_id}"
+    is_blocked, wait = ratelimit.blocked(key, CALENDAR_ADDS_PER_HOUR)
+    if is_blocked:
+        raise _too_many(wait, "calendars added")
+    ratelimit.hit(key, 3600)
+    try:
+        return await add_feed(user_id, payload.url, payload.label)
+    except FeedError as e:
+        raise _feed_error(e)
+
+
+@app.post("/calendar/feeds/{feed_id}/sync")
+async def sync_calendar_feed(feed_id: str, user_id: str = Depends(get_current_user)):
+    from agent.calendar_feeds import sync_feed
+    feed = await sync_feed(feed_id, user_id=user_id)
+    if feed is None:
+        raise HTTPException(status_code=404, detail="Calendar not found.")
+    return feed
+
+
+@app.delete("/calendar/feeds/{feed_id}")
+async def remove_calendar_feed(feed_id: str, user_id: str = Depends(get_current_user)):
+    from agent.calendar_feeds import remove_feed
+    if not remove_feed(user_id, feed_id):
+        raise HTTPException(status_code=404, detail="Calendar not found.")
+    return {"status": "removed"}
+
+
+@app.get("/calendar/agenda")
+async def calendar_agenda(days: int = 1, user_id: str = Depends(get_current_user)):
+    """Events for the user's next `days` local days, starting today."""
+    from agent.calendar_feeds import agenda
+    return agenda(user_id, days)
+
+
+def _public_api_base(request: Request) -> str:
+    return (os.getenv("PUBLIC_API_URL") or str(request.base_url)).rstrip("/")
+
+
+@app.post("/calendar/export")
+async def create_calendar_export(request: Request, user_id: str = Depends(get_current_user)):
+    """A new secret link to the commitments feed. Any older link stops working."""
+    from agent.calendar_feeds import create_export
+    token = create_export(user_id)
+    return {"url": f"{_public_api_base(request)}/calendar/feed/{token}.ics"}
+
+
+@app.delete("/calendar/export")
+async def delete_calendar_export(user_id: str = Depends(get_current_user)):
+    from agent.calendar_feeds import disable_export
+    disable_export(user_id)
+    return {"status": "off"}
+
+
+@app.get("/calendar/feed/{token}.ics")
+async def calendar_feed(token: str):
+    """The commitments feed itself. No sign-in: calendar apps can't, so the
+    long random token in the link is the credential."""
+    from fastapi import Response
+    from agent.calendar_feeds import build_ics, user_for_token
+    owner = user_for_token(token)
+    if not owner:
+        raise HTTPException(status_code=404, detail="Not found.")
+    return Response(
+        content=build_ics(owner),
+        media_type="text/calendar; charset=utf-8",
+        headers={"Cache-Control": "private, max-age=900", "Content-Disposition": 'inline; filename="ember.ics"'},
+    )
+
+
 # ---- Privacy Center ----
 
 @app.get("/privacy")
@@ -2234,6 +2338,16 @@ def _export_reminder_settings(user_id: str) -> dict:
     return get_settings(user_id)
 
 
+def _export_calendars(user_id: str) -> dict:
+    """Which calendars are connected, by name and host. The links themselves
+    are secrets and stay out of the file."""
+    from agent.calendar_feeds import export_enabled, list_feeds
+    return {
+        "feeds": [{"label": f["label"], "host": f["host"]} for f in list_feeds(user_id)],
+        "commitments_feed_on": export_enabled(user_id),
+    }
+
+
 def _export_reviews(user_id: str) -> list:
     from database import WeeklyReview
     from agent.weekly_review import _serialize as serialize_review
@@ -2302,6 +2416,7 @@ async def export_user_data(user_id: str = Depends(get_current_user)):
             "reminder_settings": _export_reminder_settings(user_id),
             "notifications": _export_notifications(user_id),
             "weekly_reviews": _export_reviews(user_id),
+            "calendars": _export_calendars(user_id),
             "decisions": [serialize_decision(d) for d in db.query(Decision).filter(Decision.user_id == user_id).all()],
             "wellbeing_checkins": [
                 serialize_checkin(c)

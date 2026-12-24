@@ -314,6 +314,7 @@ export default function PrivacyPage() {
                 ["Decisions", c.decisions, "/decisions"],
                 ["Check-ins", c.checkins, "/wellbeing"],
                 ["Weekly reviews", c.reviews, "/review"],
+                ["Calendars", c.calendars, "/settings#calendar"],
                 ["Workflows", c.workflows, null],
                 ["Chats", c.chats, "/reflect"],
                 ["Messages", c.messages, null],

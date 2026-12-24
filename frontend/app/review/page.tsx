@@ -330,6 +330,23 @@ export default function WeeklyReviewPage() {
             </Card>
           )}
 
+          {data.coming_up.length > 0 && (
+            <Card title={data.week.is_current ? "Next week on your calendar" : "The week after, on your calendar"}>
+              <ul className="space-y-1.5">
+                {data.coming_up.map((e) => (
+                  <li key={e.id} className="flex gap-4 text-[14px]">
+                    <span className="w-28 shrink-0 font-mono text-[12px] text-faint">
+                      {new Date(`${e.day}T00:00:00`).toLocaleDateString(undefined, { weekday: "short", day: "numeric" })}
+                      {" "}
+                      {e.all_day ? "" : e.time}
+                    </span>
+                    <span className="text-foreground">{e.title}</span>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
+
           <Card title="Your notes">
             <div className="space-y-4">
               <label className="block">

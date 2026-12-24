@@ -14,7 +14,15 @@ import { useSession } from "next-auth/react";
 import { AppPage } from "@/components/app-page";
 import { CommitmentRow } from "@/components/commitment-row";
 import { ResurfacingCard } from "@/components/resurfacing-card";
-import { getBrief, getOnboarding, type BriefFact, type DailyBrief, type OnboardingStatus } from "@/lib/api";
+import {
+  getAgenda,
+  getBrief,
+  getOnboarding,
+  type Agenda,
+  type BriefFact,
+  type DailyBrief,
+  type OnboardingStatus,
+} from "@/lib/api";
 import { daysFromToday, dueLabel } from "@/lib/commitments";
 
 function greeting(d: Date) {
@@ -73,6 +81,13 @@ export default function TodayPage() {
   const [ask, setAsk] = useState("");
   const [onboarding, setOnboarding] = useState<OnboardingStatus | null>(null);
   const [startersDismissed, setStartersDismissed] = useState(true);
+  const [agenda, setAgenda] = useState<Agenda | null>(null);
+
+  useEffect(() => {
+    getAgenda(1)
+      .then(setAgenda)
+      .catch(() => setAgenda(null));
+  }, []);
 
   const load = useCallback(() => {
     getBrief()
@@ -195,6 +210,30 @@ export default function TodayPage() {
 
           <div className="mt-6 grid items-start gap-4 lg:grid-cols-[1fr_380px]">
             <div className="space-y-4">
+              {agenda && agenda.feeds > 0 && (
+                <Card title="Schedule" action={<Link href="/settings#calendar" className={linkAction}>calendars</Link>}>
+                  {agenda.events.length === 0 ? (
+                    <p className="text-[14px] text-muted">Nothing on your calendar today.</p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {agenda.events.map((e) => {
+                        const past = !e.all_day && new Date(e.end_local).getTime() < now.getTime() - 60_000 && agenda.timezone === Intl.DateTimeFormat().resolvedOptions().timeZone;
+                        return (
+                          <li key={e.id} className="flex gap-4">
+                            <span className={`w-14 shrink-0 font-mono text-[12px] tabular-nums ${past ? "text-faint" : "text-muted"}`}>
+                              {e.all_day ? "all day" : e.time}
+                            </span>
+                            <span className="min-w-0">
+                              <span className={`block text-[14px] ${past ? "text-muted" : "text-foreground"}`}>{e.title}</span>
+                              {e.location && <span className="block truncate text-[12px] text-faint">{e.location}</span>}
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </Card>
+              )}
               <Card title="Due" action={<Link href="/commitments" className={linkAction}>all commitments</Link>}>
                 {due.length === 0 ? (
                   <p className="text-[14px] text-muted">Nothing due today.</p>
