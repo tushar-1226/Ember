@@ -578,7 +578,7 @@ class MemoryStore:
 
     @staticmethod
     def search_memories_weighted(query: str, user_id: str, top_k: int = 5, pool_size: int = 20, recency: str = "validity",
-                                 as_of: Optional[datetime] = None) -> List[Dict[str, Any]]:
+                                 as_of: Optional[datetime] = None, graph: bool = False) -> List[Dict[str, Any]]:
         """Same candidate pool as `search_memories`, but re-ranked by a
         combined signal (similarity + confidence + recency) instead of raw
         vector distance alone — the consolidation/decay-aware alternative
@@ -616,6 +616,26 @@ class MemoryStore:
                 .all()
             )
 
+            # The knowledge graph (agent/entities.py): facts the question
+            # reaches through an entity it names or a relation like "my
+            # manager" join the pool, scored like the rest plus GRAPH_BONUS.
+            # Not for time travel: the graph only knows the present.
+            graph_ids: set = set()
+            if graph and as_of is None:
+                from agent.entities import GRAPH_BONUS, graph_fact_ids
+                graph_ids = set(graph_fact_ids(db, user_id, query))
+                missing = graph_ids - {r.memory_id for r, _ in rows}
+                if missing:
+                    rows = list(rows) + (
+                        db.query(MemoryEmbedding, distance_col)
+                        .filter(
+                            MemoryEmbedding.user_id == user_id,
+                            MemoryEmbedding.memory_id.in_(list(missing)),
+                            ~MemoryEmbedding.memory_id.in_(_excluded_fact_ids(db, user_id, as_of)),
+                        )
+                        .all()
+                    )
+
             for row, distance in rows:
                 confidence = 1.0
                 last_touched = None
@@ -649,6 +669,8 @@ class MemoryStore:
                 recency_score = recency_weight(category, days_since, recency, durability, valid_until, now)
 
                 weighted_score = 0.6 * similarity + 0.3 * max(0.0, min(1.0, confidence)) + 0.1 * recency_score
+                if row.memory_id in graph_ids:
+                    weighted_score += GRAPH_BONUS
 
                 candidates.append({
                     "id": row.id,

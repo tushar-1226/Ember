@@ -29,6 +29,7 @@ export function Nav() {
     pathname?.startsWith("/review") ||
     pathname?.startsWith("/welcome") ||
     pathname?.startsWith("/people") ||
+    pathname?.startsWith("/entity") ||
     pathname?.startsWith("/privacy") ||
     pathname?.startsWith("/decisions") ||
     pathname?.startsWith("/wellbeing") ||

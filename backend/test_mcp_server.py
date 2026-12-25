@@ -242,11 +242,11 @@ def main_test():
 
     print("\nTools")
     names = [t["name"] for t in rpc.call("tools/list")["result"]["tools"]]
-    check("a read-write key sees all ten tools", len(names) == 10 and "remember" in names and "get_meeting_brief" in names)
+    check("a read-write key sees all eleven tools", len(names) == 11 and "remember" in names and "get_entity" in names)
     read_rpc = Rpc(client, read_key)
     read_names = [t["name"] for t in read_rpc.call("tools/list")["result"]["tools"]]
     check("a read-only key sees only the read tools",
-          set(read_names) == {"search_memory", "get_profile", "get_person", "list_commitments", "get_agenda", "get_meeting_brief"})
+          set(read_names) == {"search_memory", "get_profile", "get_person", "list_commitments", "get_agenda", "get_meeting_brief", "get_entity"})
     tools = {t["name"]: t for t in rpc.call("tools/list")["result"]["tools"]}
     check("tools carry annotations", tools["forget_memory"]["annotations"]["destructiveHint"] is True
           and tools["search_memory"]["annotations"]["readOnlyHint"] is True)

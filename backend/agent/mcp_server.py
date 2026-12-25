@@ -230,6 +230,28 @@ def _get_agenda(caller: Caller, args: dict) -> dict:
     return out
 
 
+def _get_entity(caller: Caller, args: dict) -> dict:
+    from agent import entities
+    name = _text(args, "name", 80)
+    entity_id = entities.find(caller.user_id, name)
+    if not entity_id:
+        matches = entities.list_entities(caller.user_id, name)[:5]
+        if len(matches) == 1:
+            entity_id = matches[0]["id"]
+        else:
+            return {"entity": None, "candidates": [m["name"] for m in matches],
+                    "note": "No entity has exactly that name." + (" Try one of the candidates." if matches else "")}
+    d = entities.detail(caller.user_id, entity_id)
+    return {"entity": {
+        "name": d["name"], "kind": d["kind"], "aliases": d["aliases"], "summary": d["summary"],
+        "facts": [f["fact"] for f in d["facts"] if f["status"] == "active"],
+        "relations": [r["text"] for r in d["relations"] if r["current"]],
+        "open_commitments": [c["description"] for c in d["commitments"]],
+        "decisions": [x["title"] for x in d["decisions"]],
+        "upcoming_events": [{"title": e["title"], "starts_at": e["starts_at"]} for e in d["events"] if e["upcoming"]],
+    }}
+
+
 async def _get_meeting_brief(caller: Caller, args: dict) -> dict:
     from agent import meeting_brief
     key = args.get("meeting")
@@ -438,6 +460,22 @@ TOOLS: List[Dict[str, Any]] = [
         },
         "annotations": _READ,
         "handler": _get_meeting_brief,
+    },
+    {
+        "name": "get_entity",
+        "title": "Look up someone or something",
+        "description": (
+            "Everything Ember knows about one person, place, organisation, project, thing or topic in the "
+            "user's life: current facts, how it relates to others and to the user, open commitments, decisions "
+            "and upcoming events that mention it. Pass the name the user uses."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"name": {"type": "string", "maxLength": 80, "description": "e.g. 'Riya', 'Lumora', 'Bangalore'"}},
+            "required": ["name"],
+        },
+        "annotations": _READ,
+        "handler": _get_entity,
     },
     {
         "name": "remember",

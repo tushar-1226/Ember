@@ -662,6 +662,84 @@ export type PersonDetail = PersonSummary & {
   mentions: { session_id: string; timestamp: string | null; text: string }[];
 };
 
+// ---------------------------------------------------------------------------
+// Knowledge graph  (task: who and what the user's memories are about)
+// ---------------------------------------------------------------------------
+export type EntityKind = "person" | "place" | "org" | "project" | "thing" | "topic";
+
+export type EntitySummary = {
+  id: string;
+  name: string;
+  kind: EntityKind;
+  aliases: string[];
+  /** Current facts that mention it. */
+  fact_count: number;
+  updated_at: string | null;
+};
+
+export type EntityRelation = {
+  id: string;
+  /** e.g. "Sam Okafor manager of you" */
+  text: string;
+  predicate: string;
+  /** id null means the user. */
+  subject: { id: string | null; name: string };
+  object: { id: string | null; name: string };
+  fact_id: string;
+  /** False once the fact behind it was superseded or expired. */
+  current: boolean;
+};
+
+export type EntityDetail = {
+  id: string;
+  name: string;
+  kind: EntityKind;
+  key: string;
+  aliases: string[];
+  summary: string | null;
+  facts: { id: string; fact: string; category: string; status: string; learned: string | null; valid_until: string | null }[];
+  relations: EntityRelation[];
+  commitments: { id: string; description: string; status: string }[];
+  decisions: { id: string; title: string; status: string }[];
+  events: { title: string; starts_at: string | null; key: string | null; upcoming: boolean }[];
+  person: {
+    relation?: string | null;
+    birthday?: { next: string; days_until: number } | null;
+    last_mentioned?: string | null;
+    drifting?: boolean;
+    mentions: { session_id: string; timestamp: string | null; text: string }[];
+  } | null;
+};
+
+export type EntityGraph = {
+  center: string;
+  nodes: { id: string; name: string; kind: EntityKind }[];
+  edges: { source: string; target: string; label: string; kind: "relation" | "co"; weight?: number }[];
+};
+
+export const getEntities = (q?: string, kind?: string) => {
+  const p = new URLSearchParams();
+  if (q) p.set("q", q);
+  if (kind) p.set("kind", kind);
+  return getJSON<EntitySummary[]>(`/entities${p.toString() ? `?${p}` : ""}`);
+};
+export const findEntity = (name: string) =>
+  getJSON<{ id: string | null }>(`/entities/find?name=${encodeURIComponent(name)}`);
+export const getEntity = (id: string) => getJSON<EntityDetail>(`/entities/${encodeURIComponent(id)}`);
+export const getEntitySummary = (id: string) =>
+  getJSON<{ summary: string | null }>(`/entities/${encodeURIComponent(id)}/summary`);
+export const getEntityNeighbors = (id: string) => getJSON<EntityGraph>(`/entities/${encodeURIComponent(id)}/neighbors`);
+export const updateEntity = (id: string, u: { name?: string; kind?: EntityKind; remove_alias?: string }) =>
+  sendJSON<{ id: string; name: string; kind: EntityKind; aliases: string[] }>(`/entities/${encodeURIComponent(id)}`, "PATCH", u);
+export const mergeEntity = (id: string, otherId: string) =>
+  sendJSON<{ id: string; name: string; aliases: string[] }>(`/entities/${encodeURIComponent(id)}/merge`, "POST", {
+    other_id: otherId,
+  });
+export const unlinkEntityFact = (id: string, factId: string) =>
+  sendJSON<{ status: string }>(`/entities/${encodeURIComponent(id)}/facts/${encodeURIComponent(factId)}`, "DELETE");
+export const deleteEntity = (id: string) => sendJSON<{ status: string }>(`/entities/${encodeURIComponent(id)}`, "DELETE");
+export const scanEntities = () => sendJSON<{ scanned: number; remaining: number }>("/entities/scan", "POST");
+
 export const getPeople = () => getJSON<{ people: PersonSummary[]; unclassified: number }>("/people");
 export const getPerson = (key: string) => getJSON<PersonDetail>(`/people/${encodeURIComponent(key)}`);
 export const scanPeople = () =>

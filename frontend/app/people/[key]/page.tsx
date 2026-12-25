@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { AppPage } from "@/components/app-page";
-import { createLoop, deleteMemoryFact, forgetPerson, getPerson, renamePerson, type PersonDetail } from "@/lib/api";
+import { createLoop, deleteMemoryFact, findEntity, forgetPerson, getPerson, renamePerson, type PersonDetail } from "@/lib/api";
 import { duePresets, notifyLoopsChanged } from "@/lib/commitments";
 import { shortDate } from "@/lib/memory-format";
 import { birthdayLabel, sinceLabel } from "@/lib/people";
@@ -19,11 +19,16 @@ export default function PersonPage() {
   const [renaming, setRenaming] = useState(false);
   const [newName, setNewName] = useState("");
   const [busy, setBusy] = useState(false);
+  const [entityId, setEntityId] = useState<string | null>(null);
 
   useEffect(() => {
     getPerson(key)
       .then(setPerson)
       .catch(() => setError("Ember doesn't know anyone by that name."));
+    // Their page in the knowledge graph, with connections and past versions.
+    findEntity(key)
+      .then((r) => setEntityId(r.id))
+      .catch(() => setEntityId(null));
   }, [key]);
 
   async function remindToReachOut() {
@@ -107,9 +112,19 @@ export default function PersonPage() {
       eyebrow={person.relation ? `People · ${person.relation}` : "People"}
       title={person.name}
       actions={
-        <Link href="/people" className="font-mono text-[11px] text-faint underline-offset-4 hover:text-foreground hover:underline">
-          all people
-        </Link>
+        <div className="flex items-center gap-4">
+          {entityId && (
+            <Link
+              href={`/entity/${encodeURIComponent(entityId)}`}
+              className="font-mono text-[11px] text-faint underline-offset-4 hover:text-foreground hover:underline"
+            >
+              connections
+            </Link>
+          )}
+          <Link href="/people" className="font-mono text-[11px] text-faint underline-offset-4 hover:text-foreground hover:underline">
+            all people
+          </Link>
+        </div>
       }
     >
       <p className="font-mono text-[12px] text-muted">

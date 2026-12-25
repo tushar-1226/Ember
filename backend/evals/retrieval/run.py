@@ -239,6 +239,15 @@ def load_durability() -> Dict[str, str]:
     return yaml.safe_load(path.read_text())["labels"]
 
 
+def load_graph() -> Dict[str, dict]:
+    """Entity and relation labels from label_graph.py, or {} if never generated."""
+    path = HERE / "graph_labels.yaml"
+    if not path.exists():
+        print("no graph_labels.yaml: run `python -m evals.retrieval.label_graph` to create it")
+        return {}
+    return yaml.safe_load(path.read_text())["labels"]
+
+
 def load_validity() -> Dict[str, str]:
     """Validity hints from label_validity.py, or {} if never generated."""
     path = HERE / "validity_labels.yaml"
@@ -315,6 +324,23 @@ def seed(corpus: List[dict], cache: EmbeddingCache, embed_passage) -> None:
                 created_at=when(m),
             ))
         db.commit()
+
+    # The knowledge graph, built from graph_labels.yaml through the same
+    # linking code production uses (agent/entities.py).
+    from database import Entity, FactEntity, Relation
+    from agent.entities import Index, link_fact
+    graph = load_graph()
+    with SessionLocal() as db:
+        for model in (Relation, FactEntity, Entity):
+            db.query(model).filter(model.user_id == EVAL_USER).delete(synchronize_session=False)
+        index = Index(db, EVAL_USER)
+        for m in corpus:
+            label = graph.get(m["key"])
+            if m["type"] != "semantic" or not label:
+                continue
+            fact = db.query(SemanticFact).filter(SemanticFact.id == ID_PREFIX + m["key"]).first()
+            link_fact(db, index, fact, label.get("mentions"), label.get("relation"), now)
+        db.commit()
     cache.save()
 
 
@@ -348,6 +374,11 @@ def build_retrievers(decompose: Callable[[str], List[str]]) -> Dict[str, Callabl
         # The same blend with the original single recency curve, 1/(1 + days/14).
         "weighted-flat": lambda q, n: MemoryStore.search_memories_weighted(
             q, user_id=EVAL_USER, top_k=n, pool_size=max(20, n), recency="flat"
+        ),
+        # The default blend, plus facts the question reaches through the
+        # knowledge graph: entities it names, or a relation like "my manager".
+        "weighted-graph": lambda q, n: MemoryStore.search_memories_weighted(
+            q, user_id=EVAL_USER, top_k=n, pool_size=max(20, n), graph=True
         ),
         # The message plus one vector search per fact it needs (LLM-decomposed),
         # fused by reciprocal rank. Decompositions come from the on-disk cache.

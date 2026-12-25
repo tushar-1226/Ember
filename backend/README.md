@@ -52,6 +52,44 @@ A sweep runs every 15 minutes. Expired facts are excluded from every read right 
 
 `python test_expiry.py` checks all of the above on SQLite.
 
+## Knowledge graph
+
+Ember keeps track of who and what memories are about (`agent/entities.py`):
+- **Entities:** people, places, organisations, projects, things and topics, each with aliases.
+- **Links:** which facts mention which entity.
+- **Relations:** each fact can give one `(subject)-[predicate]->(object)` triple. The user is the empty end, not an entity.
+
+A relation holds as long as its fact does. When the fact is superseded or expires, the relation stops being drawn.
+
+**How it fills in.** The extractor gives each new fact's mentions and relation in the same call that extracts the fact (`GRAPH_RUBRIC`). Older facts come in two ways:
+- `ensure` links them for free to the entity they were already filed under;
+- `POST /entities/scan` reads them in batches with the background model, and can be run again to resume where it stopped.
+
+**Resolution** is conservative:
+- the same name or an alias;
+- for people, a first name only one person has (so "Rahul" and "Rahul Mehta" are one). A "Riya" already known as Riya Sharma is never Riya Kapoor.
+
+The user fixes the rest on the entity page: merge, rename, change kind, drop an alias, or take a fact off.
+
+**Forgetting.** A forgotten fact takes its links and relations with it, and an entity no remaining fact mentions is deleted too.
+
+**Where it shows up.**
+- `/entity/{id}` for one entity;
+- the Graph tab on the Memory page, which opens from one entity and grows as you click;
+- the `get_entity` MCP tool.
+
+**Retrieval** (`GRAPH_RETRIEVAL=on`, off by default): a question that names an entity, or one of the user's roles ("my manager", "meri behen"), adds the facts it reaches. On the retrieval eval (2026-12-25, labels from `evals/retrieval/label_graph.py`):
+
+| Set | Metric | Without graph | With graph |
+|---|---|---|---|
+| Held-out | recall@5 | 0.583 | 0.611 |
+| Main | recall@5 | 0.940 | 0.940 |
+| Main | hit@1 | 0.872 | 0.851 |
+
+The loss on the main set came from Kestrel the service and the kestrel bird resolving to one entity. That isn't good enough to be the default.
+
+`python test_entities.py` checks the rest.
+
 ## WhatsApp
 
 Ember can be messaged on WhatsApp through Meta's official WhatsApp Cloud API (`agent/whatsapp.py`). Unofficial WhatsApp Web libraries are never used: they break WhatsApp's terms and get numbers banned.

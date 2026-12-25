@@ -421,6 +421,9 @@ def forget_facts(db, user_id: str, ids: Iterable[str], summaries: bool = True) -
         if any(lo <= end and hi >= start for lo, hi in spans):
             db.delete(r)
 
+    from agent.entities import forget_links
+    forget_links(db, user_id, found)
+
     db.query(SemanticFact).filter(
         SemanticFact.user_id == user_id, SemanticFact.id.in_(found)
     ).delete(synchronize_session=False)

@@ -278,6 +278,7 @@ async def delete_account(user_id: str = Depends(get_current_user)):
         ApiKey, CliAuthRequest, WeeklyReflection, PrivacySettings, Decision, WellbeingCheckin,
         PasswordReset, ReminderSettings, Notification, PushSubscription, WeeklyReview,
         CalendarFeed, CalendarEvent, CalendarExport, MeetingBrief, ChannelIdentity, ChannelLinkCode,
+        Entity, FactEntity, Relation,
     )
     with SessionLocal() as db:
         session_ids = [r[0] for r in db.query(ChatSession.id).filter(ChatSession.user_id == user_id).all()]
@@ -313,6 +314,9 @@ async def delete_account(user_id: str = Depends(get_current_user)):
         db.query(MeetingBrief).filter(MeetingBrief.user_id == user_id).delete(synchronize_session=False)
         db.query(ChannelIdentity).filter(ChannelIdentity.user_id == user_id).delete(synchronize_session=False)
         db.query(ChannelLinkCode).filter(ChannelLinkCode.user_id == user_id).delete(synchronize_session=False)
+        db.query(Relation).filter(Relation.user_id == user_id).delete(synchronize_session=False)
+        db.query(FactEntity).filter(FactEntity.user_id == user_id).delete(synchronize_session=False)
+        db.query(Entity).filter(Entity.user_id == user_id).delete(synchronize_session=False)
         db.query(PasswordReset).filter(PasswordReset.user_id == user_id).delete(synchronize_session=False)
         db.query(User).filter(User.id == user_id).delete(synchronize_session=False)
         db.commit()
@@ -1468,6 +1472,119 @@ async def put_reminder_settings(payload: ReminderSettingsUpdate, user_id: str = 
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return _reminder_state(user_id)
+
+
+# ---- Knowledge graph (agent/entities.py) ----
+
+@app.get("/entities")
+async def entities_index(q: Optional[str] = None, kind: Optional[str] = None, user_id: str = Depends(get_current_user)):
+    """Who and what the user's memories are about, most mentioned first."""
+    from agent import entities
+    return entities.list_entities(user_id, (q or "")[:80] or None, kind)
+
+
+@app.get("/entities/find")
+async def entities_find(name: str, user_id: str = Depends(get_current_user)):
+    """The entity a name means, e.g. to link a person to their page."""
+    from agent import entities
+    return {"id": entities.find(user_id, name[:80])}
+
+
+@app.post("/entities/scan")
+async def entities_scan(user_id: str = Depends(get_current_user)):
+    """Read older memories for who and what they mention (one model call per
+    15 facts). Run again to continue; `remaining` says how many are left."""
+    from agent import entities
+    from agent.models import prefer_backup_for_background
+    prefer_backup_for_background()
+    try:
+        return await entities.scan(user_id, limit=60)
+    except Exception as e:
+        print(f"Entity scan failed: {type(e).__name__}: {str(e)[:160]}")
+        raise HTTPException(status_code=503, detail="Couldn't read your memories just now. Try again in a minute.")
+
+
+@app.get("/entities/{entity_id}")
+async def entity_page(entity_id: str, user_id: str = Depends(get_current_user)):
+    from agent import entities
+    d = entities.detail(user_id, entity_id)
+    if not d:
+        raise HTTPException(status_code=404, detail="Not found.")
+    return d
+
+
+@app.get("/entities/{entity_id}/summary")
+async def entity_summary(entity_id: str, user_id: str = Depends(get_current_user)):
+    """A short summary from the entity's current facts, rewritten when they change."""
+    from agent import entities
+    from agent.models import prefer_backup_for_background
+    prefer_backup_for_background()  # the page is waiting on it
+    try:
+        return {"summary": await entities.summary(user_id, entity_id)}
+    except entities.EditError:
+        raise HTTPException(status_code=404, detail="Not found.")
+
+
+@app.get("/entities/{entity_id}/neighbors")
+async def entity_neighbors(entity_id: str, user_id: str = Depends(get_current_user)):
+    from agent import entities
+    n = entities.neighbors(user_id, entity_id)
+    if not n:
+        raise HTTPException(status_code=404, detail="Not found.")
+    return n
+
+
+class EntityUpdate(BaseModel):
+    name: Optional[str] = None
+    kind: Optional[str] = None
+    remove_alias: Optional[str] = None
+
+
+@app.patch("/entities/{entity_id}")
+async def entity_update(entity_id: str, payload: EntityUpdate, user_id: str = Depends(get_current_user)):
+    """Rename (the old name stays as an alias), change the kind, or drop an alias."""
+    from agent import entities
+    try:
+        return entities.update(user_id, entity_id, payload.name, payload.kind, payload.remove_alias)
+    except entities.EditError as e:
+        raise HTTPException(status_code=404 if str(e) == "not found" else 400, detail=str(e))
+
+
+class EntityMerge(BaseModel):
+    other_id: str
+
+
+@app.post("/entities/{entity_id}/merge")
+async def entity_merge(entity_id: str, payload: EntityMerge, user_id: str = Depends(get_current_user)):
+    """Fold `other_id` into this entity: its facts, relations and names move here."""
+    from agent import entities
+    try:
+        return entities.merge(user_id, entity_id, payload.other_id)
+    except entities.EditError as e:
+        raise HTTPException(status_code=404 if str(e) == "not found" else 400, detail=str(e))
+
+
+@app.delete("/entities/{entity_id}/facts/{fact_id}")
+async def entity_unlink_fact(entity_id: str, fact_id: str, user_id: str = Depends(get_current_user)):
+    """This fact isn't about this entity."""
+    from agent import entities
+    try:
+        if not entities.unlink_fact(user_id, entity_id, fact_id):
+            raise HTTPException(status_code=404, detail="That fact isn't linked here.")
+    except entities.EditError:
+        raise HTTPException(status_code=404, detail="Not found.")
+    return {"status": "success"}
+
+
+@app.delete("/entities/{entity_id}")
+async def entity_delete(entity_id: str, user_id: str = Depends(get_current_user)):
+    """Take an entity out of the graph. Its facts stay."""
+    from agent import entities
+    try:
+        entities.delete(user_id, entity_id)
+    except entities.EditError:
+        raise HTTPException(status_code=404, detail="Not found.")
+    return {"status": "success"}
 
 
 # ---- WhatsApp (agent/whatsapp.py) ----
@@ -2659,6 +2776,7 @@ async def export_user_data(user_id: str = Depends(get_current_user)):
     from agent.open_loops import _serialize as serialize_loop
     from agent.wellbeing import serialize as serialize_checkin
     from agent.whatsapp import status as whatsapp_status
+    from agent.entities import list_entities as entities_list
 
     wa = whatsapp_status(user_id)["linked"]
     with SessionLocal() as db:
@@ -2709,6 +2827,10 @@ async def export_user_data(user_id: str = Depends(get_current_user)):
             "weekly_reviews": _export_reviews(user_id),
             "calendars": _export_calendars(user_id),
             "whatsapp": {"linked": wa["label"], "linked_at": wa["linked_at"]} if wa else None,
+            "entities": [
+                {"name": e["name"], "kind": e["kind"], "aliases": e["aliases"]}
+                for e in entities_list(user_id)
+            ],
             "meeting_notes": [
                 {"title": b.title, "starts_at": b.starts_at.isoformat() if b.starts_at else None, "note": b.note}
                 for b in db.query(MeetingBrief).filter(MeetingBrief.user_id == user_id, MeetingBrief.note.isnot(None)).all()

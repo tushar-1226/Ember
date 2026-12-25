@@ -1,9 +1,10 @@
 import os
-from typing import List
+from typing import List, Optional
 from pydantic import BaseModel, Field
 from langchain_core.messages import SystemMessage, HumanMessage
 from agent.memory import MemoryStore, DURABILITY_RUBRIC, VALIDITY_RUBRIC
 from agent.expiry import FORGET_RUBRIC, resolve_forget_after
+from agent.entities import GRAPH_RUBRIC
 
 class SemanticExtraction(BaseModel):
     fact: str = Field(description="The extracted fact or user preference.")
@@ -13,6 +14,8 @@ class SemanticExtraction(BaseModel):
     durability: str = Field(description="How long the fact stays true: 'stable', 'slow' or 'transient'.", default="")
     valid_until_hint: str = Field(description="For a transient fact, the user's words for when it stops being true.", default="")
     forget_after_hint: str = Field(description="The user's words for when Ember should forget this fact, only if they asked.", default="")
+    mentions: List[dict] = Field(description="People, places, orgs, projects, things or topics the fact names.", default_factory=list)
+    relation: Optional[dict] = Field(description="The fact as one (subject, predicate, object) triple, if it links two.", default=None)
 
 class ProceduralExtraction(BaseModel):
     name: str = Field(description="Name of the workflow or process.")
@@ -95,9 +98,9 @@ async def extract_memories_background(message: str, user_id: str, thread_id: str
                 "anything a third party is doing. When unsure, leave it out — a missed commitment costs "
                 "nothing, an invented one is an unwanted reminder. "
                 "For due_hint, copy the user's own timing words ('Friday', 'this week', 'tomorrow'); use \"\" if they gave none. "
-                "For each semantic fact, " + DURABILITY_RUBRIC + " " + VALIDITY_RUBRIC + " " + FORGET_RUBRIC + " " + ENTITY_RUBRIC + privacy_rule + " "
+                "For each semantic fact, " + DURABILITY_RUBRIC + " " + VALIDITY_RUBRIC + " " + FORGET_RUBRIC + " " + ENTITY_RUBRIC + " " + GRAPH_RUBRIC + privacy_rule + " "
                 "Output ONLY a valid JSON object matching this schema exactly (do not wrap in markdown): "
-                '{"semantic_facts": [{"fact": "str", "category": "str", "entity": "str", "entity_type": "user|person|other", "durability": "stable|slow|transient", "valid_until_hint": "str", "forget_after_hint": "str"}], "procedural_workflows": [{"name": "str", "description": "str", "steps": ["str"]}], "commitments": [{"description": "str", "due_hint": "str"}], "user_profile": {"preferred_language": "str", "asking_tone": "str", "user_style": "str"}}'
+                '{"semantic_facts": [{"fact": "str", "category": "str", "entity": "str", "entity_type": "user|person|other", "durability": "stable|slow|transient", "valid_until_hint": "str", "forget_after_hint": "str", "mentions": [{"name": "str", "kind": "person|place|org|project|thing|topic"}], "relation": {"subject": "str", "predicate": "str", "object": "str"} or null}], "procedural_workflows": [{"name": "str", "description": "str", "steps": ["str"]}], "commitments": [{"description": "str", "due_hint": "str"}], "user_profile": {"preferred_language": "str", "asking_tone": "str", "user_style": "str"}}'
             )
         )
         
@@ -121,6 +124,10 @@ async def extract_memories_background(message: str, user_id: str, thread_id: str
             result.semantic_facts = [
                 f for f in result.semantic_facts if not mentions(f"{f.fact} {f.entity}", blocked)
             ]
+            for f in result.semantic_facts:
+                f.mentions = [m for m in f.mentions if isinstance(m, dict) and not mentions(str(m.get("name", "")), blocked)]
+                if isinstance(f.relation, dict) and mentions(" ".join(str(v) for v in f.relation.values()), blocked):
+                    f.relation = None
             result.procedural_workflows = [
                 w for w in result.procedural_workflows
                 if not mentions(" ".join([w.name, w.description, *w.steps]), blocked)
@@ -145,6 +152,9 @@ async def extract_memories_background(message: str, user_id: str, thread_id: str
             # contradict itself, so there is nothing to review.
             if fact_id:
                 newly_learned.append({"id": fact_id, "fact": fact.fact, "entity": fact.entity})
+                # The knowledge graph (agent/entities.py): who and what it names.
+                from agent.entities import ingest
+                ingest(user_id, fact_id, fact.mentions, fact.relation)
         for workflow in result.procedural_workflows:
             MemoryStore.add_procedural(workflow.name, workflow.description, workflow.steps, user_id=user_id, session_id=thread_id)
             stored["workflows"].append({"name": workflow.name})

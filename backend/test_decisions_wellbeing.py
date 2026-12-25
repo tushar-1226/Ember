@@ -25,7 +25,7 @@ from fastapi.testclient import TestClient
 import database
 from database import (
     Base, AmbientEvent, ApiKey, ChatMessage, ChatSession, CliAuthRequest, Decision, DocumentChunk, FlowerSettings,
-    OpenLoop, PrivacySettings, ProceduralWorkflow, Project, Resurfacing, SemanticFact, TokenUsage, UploadedFile, MeetingBrief, ChannelIdentity, ChannelLinkCode,
+    OpenLoop, PrivacySettings, ProceduralWorkflow, Project, Resurfacing, SemanticFact, TokenUsage, UploadedFile, MeetingBrief, ChannelIdentity, ChannelLinkCode, Entity, FactEntity, Relation,
     User, UserConnection, UserProfile, WeeklyReflection, WellbeingCheckin,
     ReminderSettings, Notification, PushSubscription, WeeklyReview, CalendarFeed, CalendarEvent, CalendarExport,
     PasswordReset,
@@ -63,7 +63,7 @@ import agent.calendar_feeds as calendar_mod
 def install_db():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     tables = [AmbientEvent, ApiKey, ChatMessage, ChatSession, CliAuthRequest, Decision, FlowerSettings, OpenLoop,
-              PrivacySettings, ProceduralWorkflow, Project, Resurfacing, SemanticFact, TokenUsage, UploadedFile, MeetingBrief, ChannelIdentity, ChannelLinkCode,
+              PrivacySettings, ProceduralWorkflow, Project, Resurfacing, SemanticFact, TokenUsage, UploadedFile, MeetingBrief, ChannelIdentity, ChannelLinkCode, Entity, FactEntity, Relation,
               User, UserConnection, UserProfile, WeeklyReflection, WellbeingCheckin,
               ReminderSettings, Notification, PushSubscription, WeeklyReview,
               CalendarFeed, CalendarEvent, CalendarExport, PasswordReset]

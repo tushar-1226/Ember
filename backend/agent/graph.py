@@ -368,7 +368,13 @@ def call_model(state: State, config: RunnableConfig):
                 # windows): at or above plain vector search on every metric of
                 # the retrieval eval, main and held-out (backend/evals/retrieval).
                 memories = MemoryStore.search_memories_weighted(
-                    latest_query, user_id=user_id, top_k=5, as_of=as_of
+                    latest_query, user_id=user_id, top_k=5, as_of=as_of,
+                    # Knowledge-graph expansion (agent/entities.py). Off by
+                    # default: on the retrieval eval (2026-12-25) it gained a
+                    # fact on the held-out set (recall@5 0.583 -> 0.611) but
+                    # lost hit@1 on the main set (0.872 -> 0.851), by merging
+                    # Kestrel the service with the kestrel bird.
+                    graph=os.getenv("GRAPH_RETRIEVAL", "off").lower() == "on",
                 )
                 if memories and not as_of:
                     # Used for an answer, so not fading (agent/cleanup.py).

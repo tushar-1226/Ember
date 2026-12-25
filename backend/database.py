@@ -29,7 +29,7 @@ APP_DB_ROLE = os.getenv("APP_DB_ROLE", "ember_app")
 # it runs with a tenant or as system (see tenancy.py).
 RLS_TABLES = (
     "semantic_facts", "memory_embeddings", "wellbeing_checkins", "decisions", "meeting_briefs",
-    "channel_identities", "channel_link_codes",
+    "channel_identities", "channel_link_codes", "entities", "fact_entities", "relations",
 )
 _rls = {"role": None, "enforced": False, "reason": "not set up yet"}
 
@@ -143,6 +143,52 @@ class SemanticFact(Base):
     # last_accessed, which must stay the time it was learned or kept, or a
     # transient fact in use would never leave its validity window.
     last_used_at = Column(DateTime, nullable=True)
+    # When the entity pass (agent/entities.py) last read this fact; NULL for
+    # facts stored before it, which the backfill picks up.
+    graph_at = Column(DateTime, nullable=True)
+
+class Entity(Base):
+    """Someone or something the user's memories are about (agent/entities.py):
+    a person, place, organisation, project, thing or topic. `key` is the
+    normalised name; `aliases` are other keys that mean the same one. The user
+    themself is not an entity: a relation whose subject is the user has no
+    subject_id."""
+    __tablename__ = "entities"
+    id = Column(String, primary_key=True)
+    user_id = Column(String, index=True, nullable=False)
+    kind = Column(String, nullable=False, default="thing")
+    name = Column(String, nullable=False)
+    key = Column(String, nullable=False, index=True)
+    aliases = Column(JSON, default=list)
+    summary = Column(Text, nullable=True)
+    summary_hash = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow)
+
+
+class FactEntity(Base):
+    """A fact mentions an entity. Many to many."""
+    __tablename__ = "fact_entities"
+    __table_args__ = (UniqueConstraint("fact_id", "entity_id", name="uq_fact_entity"),)
+    id = Column(String, primary_key=True)
+    user_id = Column(String, index=True, nullable=False)
+    fact_id = Column(String, index=True, nullable=False)
+    entity_id = Column(String, index=True, nullable=False)
+
+
+class Relation(Base):
+    """(subject)-[predicate]->(object), read from one fact. When it is true
+    comes from that fact: a superseded or expired fact's relation no longer
+    holds, and its valid_until ends it."""
+    __tablename__ = "relations"
+    id = Column(String, primary_key=True)
+    user_id = Column(String, index=True, nullable=False)
+    subject_id = Column(String, index=True, nullable=True)   # None: the user
+    predicate = Column(String, nullable=False)
+    object_id = Column(String, index=True, nullable=True)    # None: the user
+    fact_id = Column(String, index=True, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
 
 class ProceduralWorkflow(Base):
     __tablename__ = "procedural_workflows"
@@ -752,6 +798,9 @@ def _add_new_columns():
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS expiry_source VARCHAR"))
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS no_resurface BOOLEAN DEFAULT FALSE"))
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS last_used_at TIMESTAMP"))
+        conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS graph_at TIMESTAMP"))
+        # The user as a relation's object is NULL; tables made before that allowed it need the change.
+        conn.execute(text("ALTER TABLE relations ALTER COLUMN object_id DROP NOT NULL"))
         conn.execute(text("ALTER TABLE calendar_events ADD COLUMN IF NOT EXISTS uid VARCHAR"))
         conn.execute(text("ALTER TABLE calendar_events ADD COLUMN IF NOT EXISTS occurrence_key VARCHAR"))
         conn.execute(text("ALTER TABLE calendar_events ADD COLUMN IF NOT EXISTS attendees JSON"))
