@@ -25,7 +25,7 @@ from agent.graph import workflow
 from agent.extractor import extract_memories_background
 from agent.consolidation import consolidate_sensory_to_episodic, decay_low_confidence_memories
 from agent import resurfacing
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 from fastapi import Depends
 from agent.auth import get_current_user, verify_token, hash_password, verify_password, needs_rehash, spend_password_check_time, MAX_PASSWORD_CHARS, NO_PASSWORD
 
@@ -374,6 +374,46 @@ async def list_api_keys(user_id: str = Depends(get_current_user)):
     again — only enough of each to tell them apart."""
     from agent.credentials import list_keys
     return list_keys(user_id)
+
+
+class McpKeyRequest(BaseModel):
+    label: str
+    read_only: bool = False
+
+MAX_MCP_KEYS = 20
+
+
+@app.post("/auth/keys/mcp", status_code=201)
+async def create_mcp_key(req: McpKeyRequest, user_id: str = Depends(get_current_user)):
+    """A key for an AI tool to reach the memory over MCP (agent/mcp_server.py).
+    It works on /mcp only. Shown this once; only its hash is kept."""
+    from agent import ratelimit
+    from agent.credentials import MCP_SCOPES, count_keys, issue_key
+    label = " ".join((req.label or "").split())[:60]
+    if not label:
+        raise HTTPException(status_code=400, detail="Give the connection a name, like the app it's for.")
+    if count_keys(user_id, MCP_SCOPES) >= MAX_MCP_KEYS:
+        raise HTTPException(status_code=400, detail=f"You have {MAX_MCP_KEYS} connections already. Remove one first.")
+    if ratelimit.hit(f"mcp:new-key:{user_id}", 3600) > 20:
+        raise _too_many(3600, "new connections")
+    scope = "mcp_read" if req.read_only else "mcp"
+    key = issue_key(user_id, label=label, scope=scope)
+    public_api = os.getenv("PUBLIC_API_URL", "http://localhost:8080").rstrip("/")
+    return {"key": key, "label": label, "scope": scope, "url": f"{public_api}/mcp"}
+
+
+# ---- Ember as an MCP server: the memory, for the user's other AI tools ----
+
+@app.post("/mcp")
+async def mcp_endpoint(request: Request):
+    from agent.mcp_server import handle_http
+    return await handle_http(request)
+
+
+@app.api_route("/mcp", methods=["GET", "DELETE"])
+async def mcp_no_stream():
+    """Stateless server: no server-to-client stream and no session to end."""
+    return Response(status_code=405, headers={"Allow": "POST"})
 
 
 @app.delete("/auth/keys/{key_id}")
@@ -2178,6 +2218,8 @@ async def get_memory_source(fact_id: str, user_id: str = Depends(get_current_use
             "session_id": origin_session_id,
             "session_title": None,
             "messages": [],
+            # "mcp:Cursor" when an AI tool stored it over MCP rather than chat.
+            "learned_via": getattr(record, "learned_via", None),
         }
 
         if not origin_session_id:

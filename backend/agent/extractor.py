@@ -42,7 +42,9 @@ ENTITY_RUBRIC = (
 ENTITY_TYPES = {"user", "person", "other"}
 
 
-async def extract_memories_background(message: str, user_id: str, thread_id: str = None):
+async def extract_memories_background(message: str, user_id: str, thread_id: str = None,
+                                      learned_via: str = None, update_profile: bool = True,
+                                      raise_errors: bool = False):
     """
     Background task to extract memories from a user message and store them in the database.
     `thread_id` (the chat session this message came from) is stashed on each
@@ -52,12 +54,21 @@ async def extract_memories_background(message: str, user_id: str, thread_id: str
     Honors the user's privacy settings (agent/privacy.py): nothing is learned
     while memory is paused, and nothing mentioning a blocked topic is stored,
     whatever the model returns.
+
+    Returns what was stored: {"facts": [...], "commitments": [...],
+    "workflows": [...], "paused": bool}. `learned_via` marks facts that came
+    from outside Ember's chat (the MCP server); such text was written by
+    another program, so `update_profile=False` keeps it from rewriting the
+    user's tone and style. With `raise_errors`, a failure propagates instead
+    of being logged, for callers that report it.
     """
+    stored = {"facts": [], "commitments": [], "workflows": [], "closed": [], "paused": False}
     try:
         from agent.privacy import get_settings, mentions
         privacy = get_settings(user_id)
         if privacy["memory_paused"]:
-            return
+            stored["paused"] = True
+            return stored
         blocked = privacy["blocked_topics"]
 
         from agent.models import background_llm
@@ -120,24 +131,29 @@ async def extract_memories_background(message: str, user_id: str, thread_id: str
                 fact.fact, fact.category, fact.entity, user_id=user_id, session_id=thread_id,
                 durability=fact.durability, valid_until_hint=fact.valid_until_hint,
                 entity_type=fact.entity_type.lower() if fact.entity_type.lower() in ENTITY_TYPES else None,
+                learned_via=learned_via,
             )
+            stored["facts"].append({"id": fact_id, "fact": fact.fact, "entity": fact.entity, "new": bool(fact_id)})
             # None means it was a duplicate we just reinforced — a fact can't
             # contradict itself, so there is nothing to review.
             if fact_id:
                 newly_learned.append({"id": fact_id, "fact": fact.fact, "entity": fact.entity})
         for workflow in result.procedural_workflows:
             MemoryStore.add_procedural(workflow.name, workflow.description, workflow.steps, user_id=user_id, session_id=thread_id)
+            stored["workflows"].append({"name": workflow.name})
 
         # Open loops: record new commitments, and close any this message reports
         # finishing. Both are best-effort — never at the cost of the message.
         try:
             from agent.open_loops import add_open_loop, detect_closure
             for c in result.commitments:
-                add_open_loop(
+                loop_id = add_open_loop(
                     c.description, user_id=user_id, session_id=thread_id,
                     due_hint=(c.due_hint or "").strip() or None,
                 )
-            await detect_closure(message, user_id)
+                stored["commitments"].append({"id": loop_id, "description": c.description,
+                                              "due_hint": (c.due_hint or "").strip() or None})
+            stored["closed"] = await detect_closure(message, user_id) or []
         except Exception as e:
             print(f"Open loop pass failed: {e}")
 
@@ -149,6 +165,9 @@ async def extract_memories_background(message: str, user_id: str, thread_id: str
                 await review_new_facts(newly_learned, user_id)
             except Exception as e:
                 print(f"Belief revision pass failed: {e}")
+
+        if not update_profile:
+            return stored
 
         # Update user profile
         from database import SessionLocal, UserProfile
@@ -164,6 +183,10 @@ async def extract_memories_background(message: str, user_id: str, thread_id: str
             profile.user_style = result.user_profile.user_style
             profile.last_updated = datetime.utcnow()
             db.commit()
-                
+        return stored
+
     except Exception as e:
+        if raise_errors:
+            raise
         print(f"Background memory extraction failed: {e}")
+        return stored

@@ -81,6 +81,9 @@ class SemanticFact(Base):
     # else, by the name the user uses) or "other". NULL for facts stored
     # before it; /people/scan classifies those once on request.
     entity_type = Column(String, nullable=True, index=True)
+    # Set when the fact came from outside Ember's own chat, e.g. "mcp:Cursor"
+    # for one an AI tool stored through the MCP server. Origin, so write-once.
+    learned_via = Column(String, nullable=True)
 
 class ProceduralWorkflow(Base):
     __tablename__ = "procedural_workflows"
@@ -471,6 +474,10 @@ class ApiKey(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     last_used_at = Column(DateTime, nullable=True)
     revoked_at = Column(DateTime, nullable=True)
+    # NULL: full access, like the browser (the CLI, the editor extension).
+    # "mcp" / "mcp_read": only the MCP server, with or without its write tools;
+    # the rest of the API refuses them (agent/credentials.py).
+    scope = Column(String, nullable=True)
 
 
 class CliAuthRequest(Base):
@@ -547,6 +554,8 @@ def _add_new_columns():
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS valid_until TIMESTAMP"))
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS valid_until_hint VARCHAR"))
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS entity_type VARCHAR"))
+        conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS learned_via VARCHAR"))
+        conn.execute(text("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS scope VARCHAR"))
         conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub VARCHAR"))
         conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_semantic_facts_entity_type ON semantic_facts (entity_type)"))

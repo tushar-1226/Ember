@@ -12,6 +12,7 @@ import {
   getLatestReflection,
   getFadingMemories,
   getRevisions,
+  learnedViaApp,
   type SemanticMemory,
   type MemoryStats,
   type WeeklyReflection,
@@ -175,6 +176,7 @@ function FactCard({
       <div className="mt-auto pt-4">
         <p className="font-mono text-[11px] text-faint">
           learned {shortDate(m.timestamp)}
+          {learnedViaApp(m.learned_via) && <>{" · "}via {learnedViaApp(m.learned_via)}</>}
           {m.session_id && (
             <>
               {" · "}

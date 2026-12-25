@@ -323,12 +323,13 @@ class MemoryStore:
                     "valid_until_hint": f.valid_until_hint,
                     "session_id": f.session_id,
                     "entity_type": f.entity_type,
+                    "learned_via": f.learned_via,
                 }
                 for f in facts
             ]
 
     @staticmethod
-    def add_semantic(fact: str, category: str, entity: str, user_id: str, confidence: float = 1.0, session_id: Optional[str] = None, durability: Optional[str] = None, valid_until_hint: Optional[str] = None, entity_type: Optional[str] = None) -> Optional[str]:
+    def add_semantic(fact: str, category: str, entity: str, user_id: str, confidence: float = 1.0, session_id: Optional[str] = None, durability: Optional[str] = None, valid_until_hint: Optional[str] = None, entity_type: Optional[str] = None, learned_via: Optional[str] = None) -> Optional[str]:
         """Store a semantic fact. Returns the new fact's id, or None when the
         fact was a duplicate and merely reinforced an existing row — callers use
         that to tell "newly learned" from "heard again"."""
@@ -378,6 +379,7 @@ class MemoryStore:
                 category=category,
                 entity=entity,
                 entity_type=entity_type,
+                learned_via=(learned_via or "")[:160] or None,
                 durability=durability,
                 valid_until=valid_until,
                 valid_until_hint=valid_until_hint,

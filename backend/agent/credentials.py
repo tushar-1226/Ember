@@ -64,9 +64,18 @@ def normalize_user_code(code: str) -> str:
 
 # --- API keys ---------------------------------------------------------------
 
-def issue_key(user_id: str, label: Optional[str] = None) -> str:
+# Keys for AI tools connecting over MCP (agent/mcp_server.py). They are pasted
+# into other programs' config files, so they get only the MCP server, never the
+# rest of the API: a leaked one can't read chats, change settings or delete the
+# account. "mcp_read" can't store, correct or forget anything either.
+MCP_SCOPES = ("mcp", "mcp_read")
+
+
+def issue_key(user_id: str, label: Optional[str] = None, scope: Optional[str] = None) -> str:
     """Mint a key and return it in plaintext. This is the only time it exists
     in readable form anywhere — the caller must hand it straight to its owner."""
+    if scope is not None and scope not in MCP_SCOPES:
+        raise ValueError(f"unknown key scope: {scope}")
     key = KEY_PREFIX + secrets.token_urlsafe(32)
     with SessionLocal() as db:
         db.add(ApiKey(
@@ -75,13 +84,14 @@ def issue_key(user_id: str, label: Optional[str] = None) -> str:
             key_hash=_hash(key),
             prefix=key[:len(KEY_PREFIX) + 6],
             label=(label or "")[:120] or None,
+            scope=scope,
         ))
         db.commit()
     return key
 
 
-def verify_key(key: str) -> Optional[str]:
-    """The user_id this key belongs to, or None if it isn't a live key."""
+def lookup_key(key: str) -> Optional[dict]:
+    """{"user_id", "scope", "label", "id"} for a live key, or None."""
     with SessionLocal() as db:
         record = db.query(ApiKey).filter(ApiKey.key_hash == _hash(key)).first()
         if record is None or record.revoked_at is not None:
@@ -91,7 +101,25 @@ def verify_key(key: str) -> Optional[str]:
         if record.last_used_at is None or now - record.last_used_at > LAST_USED_RESOLUTION:
             record.last_used_at = now
             db.commit()
-        return record.user_id
+        return {"user_id": record.user_id, "scope": record.scope, "label": record.label, "id": record.id}
+
+
+def verify_key(key: str) -> Optional[str]:
+    """The user_id this key belongs to, or None if it isn't a live key with
+    full access. An MCP key is live but works only on the MCP server."""
+    found = lookup_key(key)
+    if found is None or found["scope"] is not None:
+        return None
+    return found["user_id"]
+
+
+def count_keys(user_id: str, scopes) -> int:
+    with SessionLocal() as db:
+        return (
+            db.query(ApiKey)
+            .filter(ApiKey.user_id == user_id, ApiKey.revoked_at.is_(None), ApiKey.scope.in_(list(scopes)))
+            .count()
+        )
 
 
 def list_keys(user_id: str) -> list[dict]:
@@ -109,6 +137,7 @@ def list_keys(user_id: str) -> list[dict]:
                 "label": r.label,
                 "created_at": r.created_at.isoformat() if r.created_at else None,
                 "last_used_at": r.last_used_at.isoformat() if r.last_used_at else None,
+                "scope": r.scope,
             }
             for r in records
         ]

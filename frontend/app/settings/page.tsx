@@ -15,6 +15,7 @@ import {
   importUserData,
   getApiKeys,
   revokeApiKey,
+  createMcpKey,
   getReminderSettings,
   updateReminderSettings,
   removePushDevice,
@@ -26,6 +27,7 @@ import {
   createCalendarExport,
   disableCalendarExport,
   type ApiKeyRecord,
+  type NewMcpKey,
   type CalendarFeedInfo,
   type ReminderSettings,
   type ModelInfo,
@@ -981,7 +983,9 @@ function TrustedDevices() {
   const [revoking, setRevoking] = useState<string | null>(null);
 
   useEffect(() => {
-    getApiKeys().then(setDevices).catch(() => setError("Couldn't load your devices."));
+    getApiKeys()
+      .then((all) => setDevices(all.filter((d) => !d.scope)))
+      .catch(() => setError("Couldn't load your devices."));
   }, []);
 
   const revoke = async (device: ApiKeyRecord) => {
@@ -1369,19 +1373,241 @@ function CapabilitiesSection() {
   );
 }
 
+type McpClient = { key: string; name: string; where: string; snippet: (url: string, key: string) => string };
+
+const MCP_CLIENTS: McpClient[] = [
+  {
+    key: "claude-code",
+    name: "Claude Code",
+    where: "Run in a terminal:",
+    snippet: (url, key) => `claude mcp add --transport http ember ${url} --header "Authorization: Bearer ${key}"`,
+  },
+  {
+    key: "cursor",
+    name: "Cursor",
+    where: "Add to ~/.cursor/mcp.json:",
+    snippet: (url, key) =>
+      JSON.stringify({ mcpServers: { ember: { url, headers: { Authorization: `Bearer ${key}` } } } }, null, 2),
+  },
+  {
+    key: "vscode",
+    name: "VS Code",
+    where: "Add to .vscode/mcp.json, or your user MCP settings:",
+    snippet: (url, key) =>
+      JSON.stringify(
+        { servers: { ember: { type: "http", url, headers: { Authorization: `Bearer ${key}` } } } },
+        null,
+        2
+      ),
+  },
+  {
+    key: "claude-desktop",
+    name: "Claude Desktop",
+    where: "Add to claude_desktop_config.json (needs Node.js), then restart Claude:",
+    snippet: (url, key) =>
+      JSON.stringify(
+        {
+          mcpServers: {
+            ember: {
+              command: "npx",
+              args: ["-y", "mcp-remote", url, "--header", "Authorization:${EMBER_AUTH}"],
+              env: { EMBER_AUTH: `Bearer ${key}` },
+            },
+          },
+        },
+        null,
+        2
+      ),
+  },
+];
+
+function CopyBox({ text, onError }: { text: string; onError: (m: string) => void }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="relative rounded-lg border border-border-soft bg-raised">
+      <pre className="overflow-x-auto whitespace-pre-wrap break-all p-3 pr-20 font-mono text-[12px] leading-relaxed text-foreground">
+        {text}
+      </pre>
+      <button
+        type="button"
+        onClick={() =>
+          navigator.clipboard
+            .writeText(text)
+            .then(() => {
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1500);
+            })
+            .catch(() => onError("Couldn't copy. Select the text and copy it."))
+        }
+        className="absolute right-2 top-2 rounded-md border border-border-soft bg-surface px-2.5 py-1 text-[12px] text-muted transition-colors hover:text-foreground"
+      >
+        {copied ? "Copied" : "Copy"}
+      </button>
+    </div>
+  );
+}
+
 function ConnectorsSection() {
+  const [keys, setKeys] = useState<ApiKeyRecord[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [readOnly, setReadOnly] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [created, setCreated] = useState<NewMcpKey | null>(null);
+  const [client, setClient] = useState(MCP_CLIENTS[0].key);
+
+  useEffect(() => {
+    getApiKeys()
+      .then((all) => setKeys(all.filter((k) => k.scope === "mcp" || k.scope === "mcp_read")))
+      .catch(() => setError("Couldn't load your connections."));
+  }, []);
+
+  const create = async () => {
+    setBusy("create");
+    setError(null);
+    try {
+      const made = await createMcpKey(name.trim(), readOnly);
+      setCreated(made);
+      setName("");
+      setReadOnly(false);
+      setKeys(await getApiKeys().then((all) => all.filter((k) => k.scope === "mcp" || k.scope === "mcp_read")));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't create the connection.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const remove = async (k: ApiKeyRecord) => {
+    if (!window.confirm(`Remove ${k.label ?? "this connection"}? It will lose access to your memory at once.`)) return;
+    setBusy(k.id);
+    try {
+      await revokeApiKey(k.id);
+      setKeys((current) => (current ?? []).filter((x) => x.id !== k.id));
+    } catch {
+      setError("Couldn't remove that connection. Please try again.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const chosen = MCP_CLIENTS.find((c) => c.key === client) ?? MCP_CLIENTS[0];
+
   return (
     <div>
-      <SectionTitle>Connectors</SectionTitle>
-      <p className="-mt-2 mb-5 text-[13px] text-muted">Connect Ember to the tools where your life already lives.</p>
-      <div className="rounded-xl border border-border-soft bg-surface p-8 text-center">
-        <p className="text-[13px] text-faint">No connectors yet.</p>
-        <Link
-          href="/flower/dashboard"
-          className="mt-4 inline-block rounded-lg bg-foreground px-4 py-2 text-sm font-medium text-void transition-transform hover:scale-[1.03]"
-        >
-          Add connector
-        </Link>
+      <SectionTitle>AI tools</SectionTitle>
+      <p className="-mt-2 mb-2 text-[13px] leading-relaxed text-muted">
+        Let Claude, Cursor, VS Code and other AI tools use what Ember remembers, through MCP. They can search your
+        memory, look up people, commitments and your calendar, and save what you tell them, so every tool knows you
+        the same way. Each connection has its own key that opens only your memory; remove it here to cut it off.
+      </p>
+      {error && <p className="mb-2 text-[13px] text-foreground">{error}</p>}
+
+      {keys === null ? (
+        !error && <p className="py-6 text-[13px] text-faint">Loading…</p>
+      ) : (
+        keys.map((k) => (
+          <Row
+            key={k.id}
+            label={k.label ?? "Unnamed connection"}
+            hint={
+              <>
+                {k.scope === "mcp_read" ? "Read only" : "Read and save"}
+                {" · "}
+                <span className="font-mono">{k.prefix}…</span>
+                {k.last_used_at ? ` · last used ${fmtDeviceDate(k.last_used_at)}` : " · not used yet"}
+              </>
+            }
+          >
+            <DangerButton onClick={() => remove(k)} disabled={busy !== null}>
+              {busy === k.id ? "Removing…" : "Remove"}
+            </DangerButton>
+          </Row>
+        ))
+      )}
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (name.trim()) create();
+        }}
+        className="border-b border-border-soft py-5"
+      >
+        <p className="text-sm font-medium text-foreground">Connect a tool</p>
+        <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Name, like Cursor"
+            maxLength={60}
+            aria-label="Connection name"
+            className="min-w-0 flex-1 rounded-lg border border-border-soft bg-raised px-3 py-2 text-sm text-foreground outline-none placeholder:text-faint focus:border-border"
+          />
+          <label className="flex items-center gap-2 px-1 text-[13px] text-muted">
+            <Toggle checked={readOnly} onChange={setReadOnly} />
+            Read only
+          </label>
+          <DangerButton disabled={busy !== null || !name.trim()}>{busy === "create" ? "Creating…" : "Create"}</DangerButton>
+        </div>
+        <p className="mt-2 text-[12px] text-faint">
+          Read only connections can search and look things up, but can&apos;t save, correct or forget anything.
+        </p>
+      </form>
+
+      {created && (
+        <div className="mt-5 rounded-xl border border-border-soft bg-surface p-4">
+          <p className="text-sm font-medium text-foreground">{created.label} is ready</p>
+          <p className="mt-1 text-[13px] text-muted">
+            Copy the setup for your tool now. For your safety Ember can&apos;t show this key again; if you lose it,
+            remove the connection and make a new one.
+          </p>
+          <div className="mt-4 flex flex-wrap gap-1.5" role="tablist">
+            {MCP_CLIENTS.map((c) => (
+              <button
+                key={c.key}
+                type="button"
+                role="tab"
+                aria-selected={c.key === client}
+                onClick={() => setClient(c.key)}
+                className={`rounded-lg px-3 py-1.5 text-[13px] transition-colors ${
+                  c.key === client ? "bg-raised font-medium text-foreground" : "text-muted hover:text-foreground"
+                }`}
+              >
+                {c.name}
+              </button>
+            ))}
+          </div>
+          <p className="mb-2 mt-3 text-[13px] text-muted">{chosen.where}</p>
+          <CopyBox text={chosen.snippet(created.url, created.key)} onError={setError} />
+          <details className="mt-3 text-[13px] text-muted">
+            <summary className="cursor-pointer text-faint hover:text-foreground">Another tool</summary>
+            <p className="mb-2 mt-2">
+              Any MCP client that supports HTTP servers works. Give it this address, with the key as a bearer token in
+              the Authorization header.
+            </p>
+            <CopyBox text={created.url} onError={setError} />
+            <div className="mt-2">
+              <CopyBox text={created.key} onError={setError} />
+            </div>
+          </details>
+          <div className="mt-4">
+            <DangerButton onClick={() => setCreated(null)}>Done</DangerButton>
+          </div>
+        </div>
+      )}
+
+      <div className="mt-10">
+        <SectionTitle>Other connectors</SectionTitle>
+        <p className="-mt-2 mb-5 text-[13px] text-muted">Connect Ember to the tools where your life already lives.</p>
+        <div className="rounded-xl border border-border-soft bg-surface p-8 text-center">
+          <p className="text-[13px] text-faint">No connectors yet.</p>
+          <Link
+            href="/flower/dashboard"
+            className="mt-4 inline-block rounded-lg bg-foreground px-4 py-2 text-sm font-medium text-void transition-transform hover:scale-[1.03]"
+          >
+            Add connector
+          </Link>
+        </div>
       </div>
     </div>
   );

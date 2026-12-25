@@ -11,7 +11,7 @@
  */
 
 import { useEffect, useState } from "react";
-import { getMemorySource, type MemorySource, type UsedMemory } from "@/lib/api";
+import { getMemorySource, learnedViaApp, type MemorySource, type UsedMemory } from "@/lib/api";
 
 function formatDate(ts: string | null): string {
   if (!ts) return "undated";
@@ -65,9 +65,12 @@ function SourcePanel({ memoryId }: { memoryId: string }) {
   if (!source) return null;
 
   if (source.messages.length === 0) {
+    const app = learnedViaApp(source.learned_via);
     return (
       <p className="px-3 py-2 font-mono text-[11px] text-faint">
-        Learned {formatDate(source.timestamp)} — the original conversation is no longer available.
+        {app
+          ? `Added by ${app} through MCP on ${formatDate(source.timestamp)}.`
+          : `Learned ${formatDate(source.timestamp)} — the original conversation is no longer available.`}
       </p>
     );
   }

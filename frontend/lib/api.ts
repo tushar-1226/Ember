@@ -186,6 +186,8 @@ export type SemanticMemory = {
   /** The phrase the end date was read from, e.g. "until 18 January". */
   valid_until_hint?: string | null;
   session_id?: string | null;
+  /** "mcp:Cursor" when an AI tool stored it over MCP rather than in chat. */
+  learned_via?: string | null;
 };
 
 export type EpisodicMemory = {
@@ -249,7 +251,13 @@ export type MemorySource = {
   session_id: string | null;
   session_title: string | null;
   messages: MemorySourceMessage[];
+  learned_via?: string | null;
 };
+
+/** "mcp:Cursor" -> "Cursor": the AI tool that stored a memory over MCP. */
+export function learnedViaApp(learnedVia?: string | null): string | null {
+  return learnedVia?.startsWith("mcp:") ? learnedVia.slice(4) || "an AI tool" : null;
+}
 
 export const getMemorySource = (id: string) =>
   getJSON<MemorySource>(`/memory/facts/${encodeURIComponent(id)}/source`);
@@ -923,10 +931,28 @@ export type ApiKeyRecord = {
   label: string | null;
   created_at: string | null;
   last_used_at: string | null;
+  /** null: full access (CLI, editor). "mcp" / "mcp_read": an AI tool over MCP. */
+  scope?: string | null;
 };
 
 /** Every machine currently signed in. The keys themselves can't be shown again. */
 export const getApiKeys = () => getJSON<ApiKeyRecord[]>("/auth/keys");
+
+export type NewMcpKey = { key: string; label: string; scope: string; url: string };
+
+/** A key for an AI tool to reach Ember's memory over MCP. Shown once. */
+export async function createMcpKey(label: string, readOnly: boolean): Promise<NewMcpKey> {
+  const res = await authFetch("/auth/keys/mcp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ label, read_only: readOnly }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(body?.detail || `Couldn't create the connection (${res.status}).`);
+  }
+  return res.json();
+}
 
 export async function revokeApiKey(keyId: string): Promise<void> {
   const res = await authFetch(`/auth/keys/${keyId}`, { method: "DELETE" });
