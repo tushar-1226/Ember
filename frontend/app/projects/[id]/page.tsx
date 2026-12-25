@@ -1,14 +1,27 @@
 "use client";
 
-import { use, useState, useEffect } from "react";
+import { use, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Sidebar } from "@/components/sidebar";
 import { ProjectSidebar } from "@/components/project-sidebar";
 import { ModelPicker } from "@/components/model-picker";
 import { motion, AnimatePresence } from "framer-motion";
-import { getChats, getProject, getChatHistory, streamChat, getModels, chooseModel, deleteChat, type ChatSummary, type ProjectSummary, type ModelInfo, type ModelKey, type UsedMemory } from "@/lib/api";
-import { MemoryCitation } from "@/components/memory-citation";
-import { MessageContent } from "@/components/message-content";
+import {
+  getChats,
+  getProject,
+  getChatHistory,
+  streamChat,
+  getModels,
+  chooseModel,
+  deleteChat,
+  regenerateChat,
+  rewindChatForEdit,
+  type ChatSummary,
+  type ProjectSummary,
+  type ModelInfo,
+  type ModelKey,
+} from "@/lib/api";
+import { ChatMessageItem, toChatMsgs, type ChatMsg } from "@/components/chat-message";
 
 
 export default function ProjectDetailView({ params }: { params: Promise<{ id: string }> }) {
@@ -17,9 +30,7 @@ export default function ProjectDetailView({ params }: { params: Promise<{ id: st
 
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [value, setValue] = useState("");
-  const [messages, setMessages] = useState<
-    { role: "user" | "assistant"; content: string; used_memories?: UsedMemory[] | null }[]
-  >([]);
+  const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [project, setProject] = useState<ProjectSummary | null>(null);
   const [streaming, setStreaming] = useState(false);
@@ -28,6 +39,14 @@ export default function ProjectDetailView({ params }: { params: Promise<{ id: st
   const [isRecording, setIsRecording] = useState(false);
   const [chatToDelete, setChatToDelete] = useState<string | null>(null);
   const [webSearchEnabled, setWebSearchEnabled] = useState(true);
+  const [tool, setTool] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ index: number; text: string } | null>(null);
+  const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  // A chat started on this screen already has its messages here; loading its
+  // (still empty) history would wipe the first reply as it streams in.
+  const startedHere = useRef<string | null>(null);
 
   const toggleRecording = () => {
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
@@ -62,65 +81,159 @@ export default function ProjectDetailView({ params }: { params: Promise<{ id: st
     getProject(projectId).then(setProject).catch(console.error);
   }, [projectId]);
 
+  // Load a chat when it's opened: not after every reply, which would race a
+  // stopped reply the server is still saving.
   useEffect(() => {
-    if (activeThreadId && !streaming) {
-      getChatHistory(activeThreadId).then((history) => {
-        setMessages(history.filter(m => m.role === "user" || m.role === "assistant") as any);
-      }).catch(console.error);
-    } else if (!activeThreadId) {
-      setMessages([]);
-    }
-  }, [activeThreadId, streaming]);
-
-  const handleSend = async () => {
-    if (!value.trim() || streaming) return;
-    const msg = value;
-    setValue("");
-    setMessages((prev) => [...prev, { role: "user", content: msg }]);
-    setStreaming(true);
-
-    const threadId = activeThreadId || `c-${Math.random().toString(36).substring(2, 10)}`;
     if (!activeThreadId) {
-      setActiveThreadId(threadId);
+      Promise.resolve().then(() => setMessages([]));
+      return;
     }
+    if (startedHere.current === activeThreadId) return;
+    setEditing(null);
+    getChatHistory(activeThreadId)
+      .then((history) => setMessages(toChatMsgs(history)))
+      .catch(console.error);
+  }, [activeThreadId]);
 
+  // Esc stops a reply that's still coming.
+  useEffect(() => {
+    if (!streaming) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") abortRef.current?.abort();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [streaming]);
+
+  function patchLast(patch: (m: ChatMsg) => ChatMsg) {
+    setMessages((prev) => {
+      const next = [...prev];
+      next[next.length - 1] = patch(next[next.length - 1]);
+      return next;
+    });
+  }
+
+  /** Send one message and stream the reply into a new user/assistant pair. */
+  async function runTurn(threadId: string, message: string, regenerate = false) {
+    setActionError(null);
+    setEditing(null);
+    setMessages((prev) => [...prev, { role: "user", content: message }, { role: "assistant", content: "" }]);
+    setStreaming(true);
+    setTool(null);
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
-      let assistantMsg = "";
-      setMessages((prev) => [...prev, { role: "assistant", content: "" }]);
-
       await streamChat(
-        { message: msg, thread_id: threadId, project_id: projectId, model_key: model, enable_web_search: webSearchEnabled },
+        {
+          message,
+          thread_id: threadId,
+          project_id: projectId,
+          model_key: model,
+          enable_web_search: webSearchEnabled,
+          regenerate,
+        },
         (e) => {
           if ("text" in e) {
-            assistantMsg += e.text;
-            setMessages((prev) => {
-              const next = [...prev];
-              next[next.length - 1].content = assistantMsg;
-              return next;
-            });
+            patchLast((m) => ({ ...m, content: m.content + e.text }));
+          } else if ("tool_start" in e) {
+            setTool(e.tool_start);
+          } else if ("tool_end" in e) {
+            setTool(null);
+          } else if ("model_fallback" in e) {
+            patchLast((m) => ({ ...m, fallback: e.model_fallback }));
+            // Don't send the next message to the model that just failed.
+            setModel(e.model_fallback.used);
           } else if ("memory_used" in e) {
-            // Which memories this reply drew on — rendered as provenance chips.
-            setMessages((prev) => {
-              const next = [...prev];
-              next[next.length - 1] = { ...next[next.length - 1], used_memories: e.memory_used };
-              return next;
-            });
+            patchLast((m) => ({ ...m, usedMemories: e.memory_used }));
           } else if ("error" in e) {
-            setMessages((prev) => {
-              const next = [...prev];
-              next[next.length - 1].content = "⚠️ The AI model is currently degraded or unreachable. Please select a different model or try again.";
-              return next;
-            });
+            patchLast(() => ({
+              role: "assistant",
+              content: "The model couldn't answer. Pick a different model or try again in a moment.",
+            }));
           }
-        }
+        },
+        controller.signal,
       );
-    } catch (err) {
-      console.error(err);
+    } catch {
+      if (controller.signal.aborted) {
+        // Keep what arrived; the server saves the same text as a stopped reply.
+        patchLast((m) => ({ ...m, stopped: true }));
+      } else {
+        patchLast(() => ({ role: "assistant", content: "Couldn't reach Ember. Check your connection and try again." }));
+      }
     } finally {
+      abortRef.current = null;
       setStreaming(false);
+      setTool(null);
       getChats(projectId).then(setChats).catch(() => {});
     }
+  }
+
+  const handleSend = async () => {
+    const msg = value.trim();
+    if (!msg || streaming) return;
+    setValue("");
+    let threadId = activeThreadId;
+    if (!threadId) {
+      threadId = `c-${Math.random().toString(36).substring(2, 10)}`;
+      startedHere.current = threadId;
+      setMessages([]);
+      setActiveThreadId(threadId);
+    }
+    await runTurn(threadId, msg);
   };
+
+  function stop() {
+    abortRef.current?.abort();
+  }
+
+  /** Ask the last message again, with whichever model is picked now. */
+  async function regenerate() {
+    if (streaming || !activeThreadId) return;
+    const lastUser = messages.map((m) => m.role).lastIndexOf("user");
+    if (lastUser < 0) return;
+    setActionError(null);
+    setStreaming(true); // nothing else may start while the server rewinds
+    try {
+      const { message } = await regenerateChat(activeThreadId);
+      if (messages[lastUser].content !== message) {
+        // This screen and the server disagree about the last message: show
+        // what the server has, then ask that.
+        setMessages(toChatMsgs(await getChatHistory(activeThreadId)));
+      }
+      setMessages((prev) => prev.slice(0, prev.map((m) => m.role).lastIndexOf("user")));
+      await runTurn(activeThreadId, message, true);
+    } catch {
+      setStreaming(false);
+      setActionError("Couldn't regenerate that reply. Try again in a moment.");
+    }
+  }
+
+  /** Replace one of the user's messages and continue from it. */
+  async function saveEdit() {
+    if (!editing || streaming || !activeThreadId) return;
+    const text = editing.text.trim();
+    if (!text) return;
+    const index = editing.index;
+    const userIndex = messages.slice(0, index).filter((m) => m.role === "user").length;
+    setActionError(null);
+    setStreaming(true); // nothing else may start while the server rewinds
+    try {
+      await rewindChatForEdit(activeThreadId, userIndex);
+      setMessages((prev) => prev.slice(0, index));
+      await runTurn(activeThreadId, text);
+    } catch {
+      setStreaming(false);
+      setActionError("Couldn't edit that message. Try again in a moment.");
+    }
+  }
+
+  function copyMessage(i: number) {
+    navigator.clipboard?.writeText(messages[i].content).then(() => {
+      setCopiedIndex(i);
+      setTimeout(() => setCopiedIndex((c) => (c === i ? null : c)), 1500);
+    });
+  }
 
   const renderComposer = (className = "") => (
     <div className={`relative rounded-3xl border border-border-soft bg-surface/50 p-2 shadow-lg backdrop-blur-xl transition-colors focus-within:border-white/20 ${className}`}>
@@ -139,11 +252,6 @@ export default function ProjectDetailView({ params }: { params: Promise<{ id: st
       />
       <div className="flex items-center justify-between px-2 pb-2">
         <div className="flex gap-2">
-          <button className="p-2 text-muted hover:text-foreground transition-colors rounded-full hover:bg-surface">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-              <path d="M12 5v14M5 12h14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            </svg>
-          </button>
           <button 
             className={`p-2 transition-colors rounded-full hover:bg-surface ${isRecording ? 'text-red-500 animate-pulse' : 'text-muted hover:text-foreground'}`}
             onClick={toggleRecording}
@@ -175,12 +283,32 @@ export default function ProjectDetailView({ params }: { params: Promise<{ id: st
             value={model}
             onChange={setModel}
           />
-          <button className="text-muted hover:text-foreground transition-colors" onClick={handleSend}>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-              <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-              <path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4M8 23h8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
+          {streaming ? (
+            <button
+              type="button"
+              onClick={stop}
+              aria-label="Stop"
+              title="Stop (Esc)"
+              className="grid h-9 w-9 place-items-center rounded-full bg-foreground text-void transition-opacity hover:opacity-90"
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden>
+                <rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" />
+              </svg>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleSend}
+              disabled={!value.trim()}
+              aria-label="Send"
+              title="Send"
+              className="grid h-9 w-9 place-items-center rounded-full bg-foreground text-void transition-opacity hover:opacity-90 disabled:opacity-30"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
+                <path d="M12 19V5M5 12l7-7 7 7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -209,7 +337,11 @@ export default function ProjectDetailView({ params }: { params: Promise<{ id: st
             
             {activeThreadId && (
               <button 
-                onClick={() => setActiveThreadId(null)}
+                onClick={() => {
+                  abortRef.current?.abort();
+                  startedHere.current = null;
+                  setActiveThreadId(null);
+                }}
                 className="ml-auto text-[13px] font-medium text-foreground bg-surface/80 hover:bg-surface border border-border-soft px-3 py-1.5 rounded-full transition-colors flex items-center gap-2"
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
@@ -281,17 +413,22 @@ export default function ProjectDetailView({ params }: { params: Promise<{ id: st
                 <div className="mx-auto w-full max-w-3xl flex min-h-full flex-col">
                   <div className="space-y-6 mt-auto">
                     {messages.map((m, i) => (
-                      <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                        <div className={`max-w-[85%] rounded-2xl px-5 py-3 ${m.role === 'user' ? 'bg-foreground text-void' : 'bg-surface/80 border border-border-soft text-foreground overflow-x-auto'}`}>
-                          {m.role === 'user' ? m.content : (
-                            <>
-                              <MessageContent content={m.content} />
-                              {m.used_memories && m.used_memories.length > 0 && (
-                                <MemoryCitation memories={m.used_memories} />
-                              )}
-                            </>
-                          )}
-                        </div>
+                      <div key={i} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
+                        <ChatMessageItem
+                          m={m}
+                          isLast={i === messages.length - 1}
+                          streaming={streaming}
+                          canRewind={!streaming}
+                          tool={tool}
+                          copied={copiedIndex === i}
+                          editText={editing?.index === i ? editing.text : null}
+                          onEditChange={(text) => setEditing({ index: i, text })}
+                          onSaveEdit={saveEdit}
+                          onCancelEdit={() => setEditing(null)}
+                          onStartEdit={() => setEditing({ index: i, text: m.content })}
+                          onCopy={() => copyMessage(i)}
+                          onRegenerate={regenerate}
+                        />
                       </div>
                     ))}
                   </div>
@@ -299,6 +436,11 @@ export default function ProjectDetailView({ params }: { params: Promise<{ id: st
               </div>
               <div className="shrink-0 px-6 pb-6 pt-2">
                 <div className="mx-auto w-full max-w-3xl">
+                  {actionError && (
+                    <p role="alert" className="mb-2 text-center text-[12px] text-muted">
+                      {actionError}
+                    </p>
+                  )}
                   {renderComposer()}
                 </div>
               </div>
