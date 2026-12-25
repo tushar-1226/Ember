@@ -377,11 +377,12 @@ def with_history(db, user_id: str, facts: Iterable[SemanticFact]) -> List[str]:
     return ids
 
 
-def forget_facts(db, user_id: str, ids: Iterable[str]) -> int:
+def forget_facts(db, user_id: str, ids: Iterable[str], summaries: bool = True) -> int:
     """Delete these facts of one user and everything derived from them: their
     embeddings, resurfacing nudges about them, weekly reflections whose week
-    they were part of, links from decisions and newer versions. The caller
-    commits. Returns how many facts were deleted."""
+    they were part of (unless `summaries=False`, for decay, where nobody asked
+    to forget), links from decisions and newer versions. The caller commits.
+    Returns how many facts were deleted."""
     ids = list(dict.fromkeys(i for i in ids if i))
     if not ids:
         return 0
@@ -412,8 +413,8 @@ def forget_facts(db, user_id: str, ids: Iterable[str]) -> int:
     spans = [
         (f.created_at or f.timestamp, f.timestamp or f.created_at)
         for f in facts if (f.created_at or f.timestamp)
-    ]
-    for r in db.query(WeeklyReflection).filter(WeeklyReflection.user_id == user_id).all():
+    ] if summaries else []
+    for r in (db.query(WeeklyReflection).filter(WeeklyReflection.user_id == user_id).all() if spans else []):
         start, end = r.week_start, r.created_at
         if start is None or end is None:
             continue

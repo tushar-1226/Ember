@@ -121,6 +121,7 @@ def _search_memory(caller: Caller, args: dict) -> dict:
     query = _text(args, "query", 500)
     limit = _int(args, "limit", 8, 1, 20)
     found = MemoryStore.search_memories_weighted(query, user_id=caller.user_id, top_k=limit)
+    MemoryStore.mark_used(caller.user_id, [m["memory_id"] for m in found if m["memory_type"] == "semantic"])
     return {
         "memories": [
             {

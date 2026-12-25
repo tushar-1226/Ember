@@ -309,6 +309,9 @@ def call_model(state: State, config: RunnableConfig):
                 memories = MemoryStore.search_memories_weighted(
                     latest_query, user_id=user_id, top_k=5, as_of=as_of
                 )
+                if memories and not as_of:
+                    # Used for an answer, so not fading (agent/cleanup.py).
+                    MemoryStore.mark_used(user_id, [m["memory_id"] for m in memories if m["memory_type"] == "semantic"])
                 if memories:
                     memory_lines = []
                     for i, mem in enumerate(memories, 1):

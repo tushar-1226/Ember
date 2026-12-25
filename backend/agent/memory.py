@@ -420,6 +420,23 @@ class MemoryStore:
         MemoryStore.embed_and_store(fact_id, "semantic", f"{entity}: {fact} (category: {category})", user_id=user_id)
         return fact_id
 
+    @staticmethod
+    def mark_used(user_id: str, memory_ids) -> None:
+        """Record that these memories were just used for an answer, which keeps
+        them from decaying (agent/cleanup.py). Best-effort: never at the cost
+        of the answer."""
+        ids = [i for i in dict.fromkeys(memory_ids or []) if i]
+        if not ids or not user_id:
+            return
+        try:
+            with SessionLocal() as db:
+                db.query(SemanticFact).filter(
+                    SemanticFact.user_id == user_id, SemanticFact.id.in_(ids)
+                ).update({SemanticFact.last_used_at: datetime.utcnow()}, synchronize_session=False)
+                db.commit()
+        except Exception as e:
+            print(f"  Couldn't record memory use: {type(e).__name__}")
+
     # ------------------------------------------------------------------------
     # PROCEDURAL MEMORY (Postgres)
     # ------------------------------------------------------------------------

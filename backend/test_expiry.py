@@ -32,7 +32,6 @@ from database import (
 )
 import main
 import agent.brief as brief
-import agent.cleanup as cleanup
 import agent.decisions as decisions
 import agent.expiry as expiry
 import agent.extractor as extractor
@@ -70,7 +69,7 @@ def install_db():
         ))
         conn.execute(text("CREATE TABLE document_chunks (id TEXT PRIMARY KEY, created_at TIMESTAMP)"))
     SessionLocal = sessionmaker(bind=engine)
-    for mod in (database, main, memory, privacy, people, decisions, resurfacing, brief, loops, cleanup):
+    for mod in (database, main, memory, privacy, people, decisions, resurfacing, brief, loops):
         mod.SessionLocal = SessionLocal
     return SessionLocal, engine
 
@@ -472,27 +471,6 @@ def test_extractor_and_mcp(SessionLocal, engine):
     check("the remember schema documents expires", "expires" in schema["properties"] and schema["required"] == ["text"])
 
 
-def test_cleanup_keeps_live_embeddings(SessionLocal, engine):
-    print("\nCleanup keeps live embeddings")
-    with SessionLocal() as db:
-        fact(db, "c-live", "Old but alive", age_days=60, pinned=True)
-        db.commit()
-    embedding(engine, "c-live", age_days=60)
-    embedding(engine, "c-orphan", age_days=60)
-    embedding(engine, "c-orphan-new", age_days=1)
-    embedding(engine, "c-wf-orphan", kind="procedural", age_days=60)
-
-    async def one_pass():
-        task = asyncio.create_task(cleanup.cleanup_background_task())
-        await asyncio.sleep(0.3)
-        task.cancel()
-    asyncio.run(one_pass())
-    emb = embeddings_left(engine)
-    check("a live fact's old embedding is kept", "c-live" in emb)
-    check("an old orphan is deleted", "c-orphan" not in emb and "c-wf-orphan" not in emb)
-    check("a fresh orphan is left (it may be mid-write)", "c-orphan-new" in emb)
-
-
 if __name__ == "__main__":
     SessionLocal, engine = install_db()
     test_parsing()
@@ -503,6 +481,5 @@ if __name__ == "__main__":
     test_no_resurface(SessionLocal)
     test_endpoints(SessionLocal, engine)
     test_extractor_and_mcp(SessionLocal, engine)
-    test_cleanup_keeps_live_embeddings(SessionLocal, engine)
     print(f"\n{'FAILED: ' + str(len(FAILURES)) if FAILURES else 'ALL PASSED'}")
     raise SystemExit(1 if FAILURES else 0)

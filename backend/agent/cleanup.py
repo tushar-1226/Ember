@@ -1,95 +1,146 @@
+"""
+Hourly housekeeping. Ember is a long-term memory, so this deletes very
+little on its own:
+
+  kept until the user deletes them
+      chats and their messages, projects, learned workflows
+
+  memory decay
+      A fact's strength falls from 1.0 by its decay_rate for every day it goes
+      unused, where used means Ember retrieved it for an answer or an MCP
+      search (last_used_at), the user said it again (timestamp), kept it from
+      the Fading list or it was corrected (last_accessed). Below
+      FADING_THRESHOLD it shows on the Fading list; only after
+      FADING_GRACE_DAYS there with no use is it deleted, with the older
+      versions it replaced. Pinned facts and superseded versions (history)
+      never decay.
+
+  deleted when what they belong to is gone
+      embeddings of deleted facts and workflows; files and document chunks of
+      chats that were deleted or never saved (temporary chats)
+
+  short-lived by nature
+      resurfacing nudges after RESURFACING_KEEP_DAYS (longer than the repeat
+      cooldown that reads them), ambient events after AMBIENT_KEEP_DAYS
+
+Forgetting on a date the user chose is agent/expiry.py.
+"""
+
 import asyncio
 from datetime import datetime, timedelta
+
 from sqlalchemy import and_, exists, or_
+
+import database
 from database import (
-    SessionLocal, 
-    ChatSession, 
-    ChatMessage, 
-    Project,
-    UploadedFile,
+    AmbientEvent,
+    ChatSession,
     DocumentChunk,
-    SemanticFact,
-    ProceduralWorkflow,
     MemoryEmbedding,
+    ProceduralWorkflow,
     Resurfacing,
-    AmbientEvent
+    SemanticFact,
+    UploadedFile,
 )
+from agent.memory import FADING_THRESHOLD
+
+DEFAULT_DECAY_RATE = 0.05
+FADING_GRACE_DAYS = 14
+ORPHAN_GRACE = timedelta(days=1)    # a file may be uploaded before its chat is saved
+EMBEDDING_ORPHAN_GRACE = timedelta(days=7)
+RESURFACING_KEEP_DAYS = 30
+AMBIENT_KEEP_DAYS = 7
+INTERVAL_SECONDS = 3600
+
+
+def last_used(f: SemanticFact) -> datetime:
+    """The latest sign the fact still matters."""
+    stamps = [t for t in (f.last_used_at, f.timestamp, f.created_at, f.last_accessed) if t]
+    return max(stamps) if stamps else datetime.utcnow()
+
+
+def decay_state(f: SemanticFact, now: datetime):
+    """(strength, prune) for an unpinned, current fact."""
+    rate = f.decay_rate if f.decay_rate and f.decay_rate > 0 else DEFAULT_DECAY_RATE
+    idle = max(0.0, (now - last_used(f)).total_seconds() / 86400)
+    strength = max(0.0, 1.0 - rate * idle)
+    fades_after = (1.0 - FADING_THRESHOLD) / rate
+    return round(strength, 4), idle >= fades_after + FADING_GRACE_DAYS
+
+
+def decay(db, now: datetime):
+    """Recompute strength for every current, unpinned fact and delete the ones
+    that sat on the Fading list for FADING_GRACE_DAYS unused. Returns
+    (updated, pruned)."""
+    from agent.expiry import forget_facts, with_history
+    facts = (
+        db.query(SemanticFact)
+        .filter(
+            SemanticFact.pinned.isnot(True),
+            or_(SemanticFact.status.is_(None), SemanticFact.status == "active"),
+        )
+        .all()
+    )
+    updated, doomed = 0, {}
+    for f in facts:
+        strength, prune = decay_state(f, now)
+        if prune:
+            doomed.setdefault(f.user_id, []).append(f)
+        elif f.strength is None or abs((f.strength or 0) - strength) > 1e-4:
+            f.strength = strength
+            updated += 1
+    pruned = 0
+    for user_id, items in doomed.items():
+        # Weekly reflections stay: fading from disuse isn't asking to forget.
+        pruned += forget_facts(db, user_id, with_history(db, user_id, items), summaries=False)
+    return updated, pruned
+
+
+def remove_orphans(db, now: datetime) -> int:
+    """Embeddings, files and chunks whose fact, workflow or chat is gone."""
+    n = db.query(MemoryEmbedding).filter(
+        MemoryEmbedding.created_at < now - EMBEDDING_ORPHAN_GRACE,
+        or_(
+            and_(MemoryEmbedding.memory_type == "semantic",
+                 ~exists().where(SemanticFact.id == MemoryEmbedding.memory_id)),
+            and_(MemoryEmbedding.memory_type == "procedural",
+                 ~exists().where(ProceduralWorkflow.id == MemoryEmbedding.memory_id)),
+        ),
+    ).delete(synchronize_session=False)
+    n += db.query(DocumentChunk).filter(
+        DocumentChunk.created_at < now - ORPHAN_GRACE,
+        ~exists().where(ChatSession.id == DocumentChunk.session_id),
+    ).delete(synchronize_session=False)
+    n += db.query(UploadedFile).filter(
+        UploadedFile.uploaded_at < now - ORPHAN_GRACE,
+        ~exists().where(ChatSession.id == UploadedFile.session_id),
+    ).delete(synchronize_session=False)
+    return n
+
+
+def run_once(now: datetime = None) -> dict:
+    now = now or datetime.utcnow()
+    with database.SessionLocal() as db:
+        updated, pruned = decay(db, now)
+        db.flush()
+        orphans = remove_orphans(db, now)
+        nudges = db.query(Resurfacing).filter(
+            Resurfacing.created_at < now - timedelta(days=RESURFACING_KEEP_DAYS)
+        ).delete(synchronize_session=False)
+        ambient = db.query(AmbientEvent).filter(
+            AmbientEvent.timestamp < now - timedelta(days=AMBIENT_KEEP_DAYS)
+        ).delete(synchronize_session=False)
+        db.commit()
+    return {"decayed": updated, "pruned": pruned, "orphans": orphans, "nudges": nudges, "ambient": ambient}
+
 
 async def cleanup_background_task():
-    """A background loop that periodically deletes data older than 7 days."""
     while True:
         try:
-            cutoff = datetime.utcnow() - timedelta(days=7)
-            with SessionLocal() as db:
-                # Delete old projects
-                projects_deleted = db.query(Project).filter(Project.updated_at < cutoff).delete()
-                
-                # Delete old chat sessions
-                sessions_deleted = db.query(ChatSession).filter(ChatSession.updated_at < cutoff).delete()
-                
-                # Delete old messages
-                messages_deleted = db.query(ChatMessage).filter(ChatMessage.timestamp < cutoff).delete()
-                
-                # Delete old uploaded files
-                files_deleted = db.query(UploadedFile).filter(UploadedFile.uploaded_at < cutoff).delete()
-                
-                # Delete old document chunks
-                chunks_deleted = db.query(DocumentChunk).filter(DocumentChunk.created_at < cutoff).delete()
-                
-                # Decay old semantic facts instead of hard-deleting by timestamp.
-                # Pinned facts are exempt — pinning is the user's explicit "don't forget this".
-                facts = db.query(SemanticFact).filter(SemanticFact.pinned.isnot(True)).all()
-                decay_count = 0
-                delete_count = 0
-                now = datetime.utcnow()
-                for fact in facts:
-                    days_since_access = (now - fact.last_accessed).days
-                    if days_since_access > 0:
-                        # apply decay once a day
-                        fact.strength = max(0.0, fact.strength - (fact.decay_rate * days_since_access))
-                        fact.last_accessed = now # reset to prevent multiple decays on same day
-                        decay_count += 1
-                        if fact.strength < 0.1:
-                            db.delete(fact)
-                            delete_count += 1
-
-                # Delete old procedural workflows (keep for now as TTL)
-                workflows_deleted = db.query(ProceduralWorkflow).filter(ProceduralWorkflow.timestamp < cutoff).delete()
-                
-                # Delete embeddings whose fact or workflow is gone (pruned by
-                # decay above, or by the workflow TTL). Only orphans: an
-                # embedding is the only way a memory is found by search, so
-                # deleting live ones by age made every memory older than a
-                # week unsearchable.
-                db.flush()
-                embeddings_deleted = db.query(MemoryEmbedding).filter(
-                    MemoryEmbedding.created_at < cutoff,
-                    or_(
-                        and_(MemoryEmbedding.memory_type == "semantic",
-                             ~exists().where(SemanticFact.id == MemoryEmbedding.memory_id)),
-                        and_(MemoryEmbedding.memory_type == "procedural",
-                             ~exists().where(ProceduralWorkflow.id == MemoryEmbedding.memory_id)),
-                    ),
-                ).delete(synchronize_session=False)
-                
-                # Delete old resurfacings
-                resurfacings_deleted = db.query(Resurfacing).filter(Resurfacing.created_at < cutoff).delete()
-                
-                # Delete old ambient events
-                ambient_deleted = db.query(AmbientEvent).filter(AmbientEvent.timestamp < cutoff).delete()
-
-                db.commit()
-                
-                total = (projects_deleted + sessions_deleted + messages_deleted + 
-                        files_deleted + chunks_deleted + 
-                        workflows_deleted + embeddings_deleted + resurfacings_deleted + 
-                        ambient_deleted)
-                
-                if total > 0 or decay_count > 0:
-                    print(f"[Ember Cleanup] Deleted {total} records older than 7 days. Decayed {decay_count} memories. Deleted {delete_count} weak memories.")
-        
+            r = await asyncio.to_thread(run_once)
+            if r["pruned"] or r["orphans"] or r["nudges"] or r["ambient"]:
+                print(f"[Ember Cleanup] Forgot {r['pruned']} unused memories; removed {r['orphans']} orphaned "
+                      f"records, {r['nudges']} old nudges, {r['ambient']} ambient events.")
         except Exception as e:
-            print(f"[Ember Cleanup] Error: {e}")
-            
-        # Run once every hour (3600 seconds)
-        await asyncio.sleep(3600)
+            print(f"[Ember Cleanup] Error: {type(e).__name__}: {str(e)[:200]}")
+        await asyncio.sleep(INTERVAL_SECONDS)

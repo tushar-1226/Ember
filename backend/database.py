@@ -135,6 +135,11 @@ class SemanticFact(Base):
     # "Never bring this up on your own": skipped by resurfacing and the daily
     # brief, still used when the user asks about it.
     no_resurface = Column(Boolean, default=False)
+    # When Ember last retrieved this fact for an answer or an MCP search.
+    # Drives decay (agent/cleanup.py) and nothing else: ranking recency reads
+    # last_accessed, which must stay the time it was learned or kept, or a
+    # transient fact in use would never leave its validity window.
+    last_used_at = Column(DateTime, nullable=True)
 
 class ProceduralWorkflow(Base):
     __tablename__ = "procedural_workflows"
@@ -678,6 +683,7 @@ def _add_new_columns():
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP"))
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS expiry_source VARCHAR"))
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS no_resurface BOOLEAN DEFAULT FALSE"))
+        conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS last_used_at TIMESTAMP"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_semantic_facts_expires_at ON semantic_facts (expires_at)"))
         conn.execute(text("ALTER TABLE privacy_settings ADD COLUMN IF NOT EXISTS category_retention TEXT DEFAULT '{}'"))
         conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub VARCHAR"))

@@ -52,6 +52,17 @@ A sweep runs every 15 minutes. Expired facts are excluded from every read right 
 
 `python test_expiry.py` checks all of the above on SQLite.
 
+## What Ember deletes on its own
+
+Very little. Here is what the hourly cleanup (`agent/cleanup.py`) does:
+- **Kept until the user deletes them:** chats, projects and workflows.
+- **Unused facts fade.** A fact loses strength for every day it goes unused. It counts as used when an answer or an MCP search retrieves it, when the user says it again, or when the user keeps it from the Fading list.
+- **A faded fact goes after 14 days on the Fading list.** It is deleted only after it has been on that list for 14 days with no use, together with the older versions it replaced. Pinned facts never decay, and neither do past versions.
+- **Orphans are removed:** embeddings, files and document chunks whose owner is gone.
+- **Short-lived records are removed:** resurfacing nudges after 30 days, ambient events after 7.
+
+`python test_cleanup.py` checks this.
+
 ## Project Structure
 - `agent/`: Contains the LangGraph implementation, including the supervisor architecture and memory lifecycle scripts (decay/resurfacing).
 - `database.py`: PostgreSQL and Redis connection setup and schema models.
