@@ -24,6 +24,14 @@ The backend of the Ember AI conversational agent, built with **FastAPI** and **L
 
 This starts PostgreSQL (with pgvector), Redis, the FastAPI server on `http://127.0.0.1:8080` and the frontend. The Python virtualenv is created and kept in sync with `requirements.txt` automatically. Use `emberctl logs backend` to follow the server log and `emberctl restart backend` to restart it. See the [root README](../README.md#running-ember-with-nix) for details.
 
+## Tenancy and row-level security
+
+A tenant is one user. Tables of a user's own data carry a `user_id`, and the ones listed in `database.RLS_TABLES` are also guarded by Postgres row-level security: each transaction runs as the role `APP_DB_ROLE` (default `ember_app`, with no superuser and no BYPASSRLS) and with the signed-in user's id. A query then sees and changes only that user's rows, even if it forgets its `user_id` filter. Background loops and operator scripts run as "system" and see every user (`tenancy.py`).
+
+At startup `init_db` creates the role when the login role is allowed to, and sets up the grants and policies. In production, either let the login role create it, or create it yourself (`CREATE ROLE ember_app NOLOGIN NOSUPERUSER NOBYPASSRLS`) and grant it to the login role. If the role can't be used, the app still runs, but the log says `row-level security NOT enforced` and why. `python test_rls.py` checks the policies against a throwaway database.
+
+New row ids are UUIDv7 (`ids.py`). Ids made earlier keep their old format.
+
 ## Project Structure
 - `agent/`: Contains the LangGraph implementation, including the supervisor architecture and memory lifecycle scripts (decay/resurfacing).
 - `database.py`: PostgreSQL and Redis connection setup and schema models.

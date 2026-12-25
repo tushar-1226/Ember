@@ -1,3 +1,4 @@
+from ids import new_id
 import uuid
 import asyncio
 import os
@@ -29,7 +30,7 @@ async def sync_spotify_real(connection: UserConnection):
 
                     with SessionLocal() as db:
                         db.add(AmbientEvent(
-                            id=str(uuid.uuid4()),
+                            id=new_id(),
                             user_id=connection.user_id,
                             provider="spotify",
                             event_summary=event_summary,
@@ -79,7 +80,7 @@ async def sync_notion_real(connection: UserConnection):
 
                     with SessionLocal() as db:
                         db.add(AmbientEvent(
-                            id=str(uuid.uuid4()),
+                            id=new_id(),
                             user_id=connection.user_id,
                             provider="notion",
                             event_summary=event_summary,
@@ -116,7 +117,7 @@ async def sync_obsidian_real(connection: UserConnection):
                             event_summary = f"Updated Obsidian note '{file}'"
                             with SessionLocal() as db:
                                 db.add(AmbientEvent(
-                                    id=str(uuid.uuid4()),
+                                    id=new_id(),
                                     user_id=connection.user_id,
                                     provider="obsidian",
                                     event_summary=event_summary,

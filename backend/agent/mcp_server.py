@@ -272,11 +272,11 @@ def _correct_memory(caller: Caller, args: dict) -> dict:
     from agent.memory import MemoryStore
     memory_id = _text(args, "memory_id", 80)
     correction = _text(args, "correction", 1000)
-    new_id = MemoryStore.correct_memory(memory_id, correction, caller.user_id)
-    if not new_id:
+    corrected_id = MemoryStore.correct_memory(memory_id, correction, caller.user_id)
+    if not corrected_id:
         raise ToolError("No current memory has that id. It may have been corrected already; "
                         "search_memory again for its latest version.")
-    return {"id": new_id, "content": correction,
+    return {"id": corrected_id, "content": correction,
             "note": "The old version is kept as history and no longer used."}
 
 
@@ -588,6 +588,8 @@ async def handle_http(request: Request) -> Response:
     caller = await asyncio.to_thread(authenticate, request.headers.get("authorization"))
     if caller is None:
         return _unauthorized("Missing or invalid Ember key. Make one in Ember: Settings > Connectors.")
+    import tenancy
+    tenancy.set_user(caller.user_id)  # every query from here on is this user's (tenancy.py)
 
     header_version = request.headers.get("mcp-protocol-version")
     if header_version and header_version not in SUPPORTED_VERSIONS:

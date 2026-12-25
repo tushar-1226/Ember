@@ -1,3 +1,4 @@
+from ids import new_id
 import os
 import json
 import uuid
@@ -286,7 +287,7 @@ class MemoryStore:
 
         with SessionLocal() as db:
             emb = MemoryEmbedding(
-                id=str(uuid.uuid4()),
+                id=new_id(),
                 user_id=user_id,
                 memory_type=memory_type,
                 memory_id=memory_id,
@@ -370,7 +371,7 @@ class MemoryStore:
                 db.commit()
                 return None
 
-            fact_id = str(uuid.uuid4())
+            fact_id = new_id()
             now = datetime.utcnow()
             new_fact = SemanticFact(
                 id=fact_id,
@@ -418,7 +419,7 @@ class MemoryStore:
 
     @staticmethod
     def add_procedural(name: str, description: str, steps: List[str], user_id: str, confidence: float = 1.0, session_id: Optional[str] = None) -> None:
-        workflow_id = str(uuid.uuid4())
+        workflow_id = new_id()
         with SessionLocal() as db:
             now = datetime.utcnow()
             new_workflow = ProceduralWorkflow(
@@ -690,12 +691,12 @@ class MemoryStore:
                     return None
 
                 now = datetime.utcnow()
-                new_id = str(uuid.uuid4())
+                revised_id = new_id()
                 # Carry the lifecycle state across: correcting the wording of a
                 # pinned memory shouldn't quietly unpin it, and the belief still
                 # originated in whatever conversation first taught it.
                 revised = SemanticFact(
-                    id=new_id,
+                    id=revised_id,
                     user_id=user_id,
                     fact=correction,
                     category=fact.category,
@@ -723,9 +724,9 @@ class MemoryStore:
                 # The old row's embedding is deliberately left in place: it is
                 # excluded from retrieval while superseded, and restoring that
                 # version costs nothing.
-                MemoryStore.embed_and_store(new_id, "semantic", f"{entity}: {correction} (category: {category})", user_id=user_id)
-                print(f" Semantic fact {memory_id} corrected -> {new_id}.")
-                return new_id
+                MemoryStore.embed_and_store(revised_id, "semantic", f"{entity}: {correction} (category: {category})", user_id=user_id)
+                print(f" Semantic fact {memory_id} corrected -> {revised_id}.")
+                return revised_id
 
             # Try procedural workflow
             workflow = db.query(ProceduralWorkflow).filter(

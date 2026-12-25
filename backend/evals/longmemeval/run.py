@@ -378,6 +378,8 @@ def cmd_retrieve(args) -> int:
     point_at_eval_db()
     import agent.memory as memory  # `database` reads POSTGRES_URL on import
     from database import SessionLocal, SemanticFact, MemoryEmbedding, init_db
+    import tenancy
+    tenancy.set_system()  # benchmark users are no signed-in tenants (tenancy.py)
 
     init_db()
     cache = VectorCache(memory.EMBED_MODEL)

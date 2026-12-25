@@ -17,6 +17,7 @@ The top memory becomes a gently crafted nudge. We hard-gate frequency (≈one pe
 day) and de-duplicate recent repeats so the moment stays precious.
 """
 
+from ids import new_id
 import os
 import uuid
 from datetime import datetime, timedelta
@@ -333,7 +334,7 @@ async def generate_resurfacing(user_id: str, force: bool = False) -> Optional[Di
             best_loop["description"], best_loop["due_hint"], overdue
         )
         event = Resurfacing(
-            id=str(uuid.uuid4()),
+            id=new_id(),
             user_id=user_id,
             memory_id=best_loop["loop_id"],
             memory_type="open_loop",
@@ -364,7 +365,7 @@ async def generate_resurfacing(user_id: str, force: bool = False) -> Optional[Di
     message = await _craft_message(top["fact"], top["category"], now, context)
 
     event = Resurfacing(
-        id=str(uuid.uuid4()),
+        id=new_id(),
         user_id=user_id,
         memory_id=top["memory_id"],
         memory_type=top["memory_type"],

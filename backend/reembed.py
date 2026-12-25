@@ -19,6 +19,9 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from database import DocumentChunk, MemoryEmbedding, SessionLocal, init_db  # noqa: E402
+import tenancy  # noqa: E402
+
+tenancy.set_system()  # an operator tool: every user's rows (tenancy.py)
 from embeddings import EMBED_DIM, EMBED_MODEL, EMBED_PROVIDER, embed  # noqa: E402
 
 BATCH = 50

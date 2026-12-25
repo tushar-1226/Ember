@@ -27,6 +27,7 @@ status "stopped", and the conversation state is closed off so the next turn
 doesn't find a question with no answer, or tool calls with no results.
 """
 
+from ids import new_id
 import asyncio
 import json
 import uuid
@@ -71,7 +72,7 @@ def _prepare_session(
         else:
             session.updated_at = datetime.utcnow()
 
-        db.add(ChatMessage(id=str(uuid.uuid4()), session_id=thread_id, role="user", content=message))
+        db.add(ChatMessage(id=new_id(), session_id=thread_id, role="user", content=message))
         db.commit()
 
 
@@ -94,11 +95,11 @@ def _persist_reply(
 ) -> None:
     with SessionLocal() as db:
         db.add(ChatMessage(
-            id=str(uuid.uuid4()), session_id=thread_id, role="assistant",
+            id=new_id(), session_id=thread_id, role="assistant",
             content=content, used_memory_ids=provenance, status=status,
         ))
         db.add(TokenUsage(
-            id=str(uuid.uuid4()), user_id=user_id, model_key=model_key,
+            id=new_id(), user_id=user_id, model_key=model_key,
             tokens_in=tokens_in, tokens_out=tokens_out,
         ))
         db.commit()
@@ -298,14 +299,17 @@ async def run_turn(
                     continue
                 yield {"type": "tool_end", "name": event["name"]}
 
-            elif kind == "on_chain_end" and event.get("name") == "agent" and fallback is None:
-                # call_model attaches the fallback note after the model call
-                # returns, which can be after on_chat_model_end was read; the
-                # node's own end event always comes later.
+            elif kind == "on_chain_end" and event.get("name") == "agent":
+                # call_model attaches the fallback note and the memories it
+                # used after the model call returns, which is after
+                # on_chat_model_end was read; the node's own end event always
+                # comes later and carries them.
                 out = (event.get("data") or {}).get("output") or {}
                 msgs = out.get("messages") if isinstance(out, dict) else None
                 meta = (getattr(msgs[-1], "response_metadata", None) or {}) if msgs else {}
-                if meta.get("model_fallback"):
+                if meta.get("used_memories") and not used_memories:
+                    used_memories = meta["used_memories"]
+                if meta.get("model_fallback") and fallback is None:
                     fallback = meta["model_fallback"]
                     yield {"type": "model_fallback", **fallback}
 
@@ -380,7 +384,7 @@ async def run_turn(
         if not temporary:
             with SessionLocal() as db:
                 db.add(ChatMessage(
-                    id=str(uuid.uuid4()), session_id=thread_id,
+                    id=new_id(), session_id=thread_id,
                     role="assistant", content=GENERIC_ERROR,
                 ))
                 db.commit()

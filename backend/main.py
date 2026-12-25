@@ -1,3 +1,4 @@
+from ids import new_id
 import os
 import json
 import asyncio
@@ -33,30 +34,34 @@ from agent.auth import get_current_user, verify_token, hash_password, verify_pas
 async def lifespan(app: FastAPI):
     # Initialize SQLAlchemy tables
     init_db()
+
+    # The loops below work across every user, so they run as "system" for
+    # row-level security (tenancy.py), each in a context of its own.
+    from tenancy import system_task
     
     # Start flower background task
     from agent.flower import flower_background_task
-    app.state.flower_task = asyncio.create_task(flower_background_task())
+    app.state.flower_task = system_task(flower_background_task())
 
     # Start TTL cleanup background task
     from agent.cleanup import cleanup_background_task
-    app.state.cleanup_task = asyncio.create_task(cleanup_background_task())
+    app.state.cleanup_task = system_task(cleanup_background_task())
 
     # Pre-generate proactive resurfacing nudges so one's ready before the user asks
     from agent.resurfacing import resurfacing_background_task
-    app.state.resurfacing_task = asyncio.create_task(resurfacing_background_task())
+    app.state.resurfacing_task = system_task(resurfacing_background_task())
 
     # Weekly digest: synthesize consolidated patterns across the week
     from agent.reflection import weekly_reflection_background_task
-    app.state.reflection_task = asyncio.create_task(weekly_reflection_background_task())
+    app.state.reflection_task = system_task(weekly_reflection_background_task())
 
     # Calendars the user subscribed to by iCal link (agent/calendar_feeds.py)
     from agent.calendar_feeds import calendar_background_task
-    app.state.calendar_task = asyncio.create_task(calendar_background_task())
+    app.state.calendar_task = system_task(calendar_background_task())
 
     # Reminders on commitments and the morning summary (agent/reminders.py)
     from agent.reminders import reminders_background_task
-    app.state.reminders_task = asyncio.create_task(reminders_background_task())
+    app.state.reminders_task = system_task(reminders_background_task())
 
     # Find out which chat models are answering before anyone picks one.
     from agent.model_health import refresh_if_stale
@@ -126,7 +131,7 @@ async def register(req: RegisterRequest, request: Request):
     with SessionLocal() as db:
         if db.query(User).filter(User.email == email).first():
             raise HTTPException(status_code=409, detail="An account with that email already exists.")
-        user = User(id=f"u-{uuid.uuid4().hex[:12]}", email=email, password_hash=hash_password(req.password))
+        user = User(id=new_id(), email=email, password_hash=hash_password(req.password))
         db.add(user)
         db.commit()
         return {"id": user.id, "email": user.email}
@@ -251,7 +256,7 @@ async def oauth_google(req: OAuthLogin):
                     raise HTTPException(status_code=409, detail="This email is linked to a different Google account.")
                 user.google_sub = google_sub
             else:
-                user = User(id=f"u-{uuid.uuid4().hex[:12]}", email=email, password_hash=NO_PASSWORD, google_sub=google_sub)
+                user = User(id=new_id(), email=email, password_hash=NO_PASSWORD, google_sub=google_sub)
                 db.add(user)
                 created = True
         db.commit()
@@ -598,7 +603,7 @@ async def get_projects(user_id: str = Depends(get_current_user)):
 
 @app.post("/projects")
 async def create_project(req: ProjectCreateRequest, user_id: str = Depends(get_current_user)):
-    project_id = f"p-{uuid.uuid4().hex[:8]}"
+    project_id = new_id()
     with SessionLocal() as db:
         new_proj = Project(
             id=project_id,
@@ -662,12 +667,12 @@ async def correct_memory(memory_id: str, payload: CorrectionRequest, user_id: st
     # Correcting a semantic fact creates a new version, so the memory's id
     # changes — hand it back rather than leaving the caller pointing at the
     # superseded row.
-    new_id = MemoryStore.correct_memory(memory_id, payload.correction, user_id)
-    if not new_id:
+    corrected_id = MemoryStore.correct_memory(memory_id, payload.correction, user_id)
+    if not corrected_id:
         raise HTTPException(
             status_code=404, detail="Memory not found, or no longer the current version."
         )
-    return {"status": "success", "id": new_id}
+    return {"status": "success", "id": corrected_id}
 
 # ---- Regenerate & Edit ----
 # Both rewind the conversation to just before one of the user's messages; the
@@ -846,7 +851,7 @@ async def upload_file(file: UploadFile = File(...), session_id: str = Form("defa
         except:
             extracted = "Binary file - could not extract text."
     
-    file_id = str(uuid.uuid4())
+    file_id = new_id()
     with SessionLocal() as db:
         _assert_owns_thread(db, session_id, user_id)
         upload = UploadedFile(
@@ -869,7 +874,7 @@ async def upload_file(file: UploadFile = File(...), session_id: str = Form("defa
                 if emb:
                     with SessionLocal() as db:
                         dc = DocumentChunk(
-                            id=str(uuid.uuid4()),
+                            id=new_id(),
                             user_id=user_id,
                             file_id=file_id,
                             session_id=session_id,
@@ -1036,6 +1041,8 @@ async def agent_ws(websocket: WebSocket):
     except HTTPException:
         await websocket.close(code=4401, reason="Authentication failed.")
         return
+    import tenancy
+    tenancy.set_user(user_id)
 
     await AgentSession(websocket, user_id, websocket.app.state.graph).serve()
 
@@ -2573,17 +2580,17 @@ async def import_user_data(bundle: ImportBundle, user_id: str = Depends(get_curr
 
     with SessionLocal() as db:
         for p in bundle.projects:
-            new_id = f"p-{uuid.uuid4().hex[:8]}"
+            new_project = new_id()
             if p.id:
-                project_id_map[p.id] = new_id
+                project_id_map[p.id] = new_project
             db.add(Project(
-                id=new_id, user_id=user_id, title=p.title or "Imported project",
+                id=new_project, user_id=user_id, title=p.title or "Imported project",
                 description=p.description or "", instructions=p.instructions or "",
             ))
             imported["projects"] += 1
 
         for c in bundle.chats:
-            new_session_id = f"c-{uuid.uuid4().hex[:8]}"
+            new_session_id = new_id()
             new_project_id = project_id_map.get(c.project_id) if c.project_id else None
             db.add(ChatSession(id=new_session_id, user_id=user_id, title=c.title or "Imported chat", project_id=new_project_id))
             for m in c.messages:
@@ -2594,7 +2601,7 @@ async def import_user_data(bundle: ImportBundle, user_id: str = Depends(get_curr
                     except ValueError:
                         ts = None
                 db.add(ChatMessage(
-                    id=str(uuid.uuid4()), session_id=new_session_id, role=m.role, content=m.content,
+                    id=new_id(), session_id=new_session_id, role=m.role, content=m.content,
                     timestamp=ts or datetime.utcnow(),
                 ))
                 imported["messages"] += 1
@@ -2652,7 +2659,7 @@ async def connect_flower_service(req: ConnectRequest, user_id: str = Depends(get
             existing.last_synced = datetime.utcnow()
         else:
             conn = UserConnection(
-                id=str(uuid.uuid4()),
+                id=new_id(),
                 user_id=user_id,
                 provider=req.provider,
                 access_token=token,
@@ -2831,7 +2838,7 @@ async def spotify_callback(code: str, state: str):
                     existing.last_synced = datetime.utcnow()
                 else:
                     conn = UserConnection(
-                        id=str(uuid.uuid4()),
+                        id=new_id(),
                         user_id=user_id,
                         provider="spotify",
                         access_token=access_token,

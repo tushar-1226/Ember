@@ -18,6 +18,7 @@ user code in a browser they're already signed into; the CLI polls until the
 request is approved and receives the key exactly once.
 """
 
+from ids import new_id
 import hashlib
 import os
 import secrets
@@ -79,7 +80,7 @@ def issue_key(user_id: str, label: Optional[str] = None, scope: Optional[str] = 
     key = KEY_PREFIX + secrets.token_urlsafe(32)
     with SessionLocal() as db:
         db.add(ApiKey(
-            id=f"key-{uuid.uuid4().hex[:12]}",
+            id=new_id(),
             user_id=user_id,
             key_hash=_hash(key),
             prefix=key[:len(KEY_PREFIX) + 6],
@@ -182,7 +183,7 @@ def start_request(label: Optional[str] = None) -> dict:
             raise RuntimeError("could not allocate a free user code")
 
         db.add(CliAuthRequest(
-            id=f"cli-{uuid.uuid4().hex[:12]}",
+            id=new_id(),
             device_code_hash=_hash(device_code),
             user_code=user_code,
             label=(label or "")[:120] or None,

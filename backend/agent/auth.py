@@ -179,9 +179,18 @@ def verify_purpose_token(token: str, purpose: str) -> str:
     return data["sub"]
 
 
-def get_current_user(credentials: HTTPAuthorizationCredentials = Security(security)):
+async def get_current_user(credentials: HTTPAuthorizationCredentials = Security(security)):
     """
     FastAPI dependency to verify an Auth.js HS256 JWT and return the user_id.
     Requires AUTH_SECRET in the .env file.
+
+    Async on purpose: it records the user as the request's tenant
+    (tenancy.py), and a context variable set here, in the request's own task,
+    is what the endpoint and everything it starts then see. A sync dependency
+    runs in a worker thread whose context is thrown away afterwards.
     """
-    return verify_token(credentials.credentials)
+    from starlette.concurrency import run_in_threadpool
+    import tenancy
+    user_id = await run_in_threadpool(verify_token, credentials.credentials)
+    tenancy.set_user(user_id)
+    return user_id

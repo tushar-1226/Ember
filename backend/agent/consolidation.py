@@ -4,6 +4,7 @@ Memory Consolidation Pipeline
 - Memory decay (reduce confidence over time, prune low-confidence)
 """
 
+from ids import new_id
 import os
 import json
 from datetime import datetime, timedelta
@@ -45,7 +46,7 @@ async def consolidate_sensory_to_episodic():
                 import uuid
                 with SessionLocal() as db:
                     snapshot = ChatMessage(
-                        id=str(uuid.uuid4()),
+                        id=new_id(),
                         session_id=session_id,
                         role="system_summary",
                         content=f"[Episodic Snapshot] {summary}",

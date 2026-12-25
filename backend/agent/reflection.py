@@ -7,6 +7,7 @@ the LLM call, and agent/cleanup.py's while-True/try-except/sleep shape for
 the background loop.
 """
 
+from ids import new_id
 import os
 import uuid
 import asyncio
@@ -141,7 +142,7 @@ async def generate_weekly_reflection(user_id: str) -> Optional[Dict[str, Any]]:
         return None
 
     reflection = WeeklyReflection(
-        id=str(uuid.uuid4()),
+        id=new_id(),
         user_id=user_id,
         week_start=week_start,
         week_end=now,

@@ -1,20 +1,59 @@
 import os
 import redis
-from sqlalchemy import create_engine, Column, String, Float, DateTime, JSON, Boolean, Text, Integer
-from sqlalchemy.orm import sessionmaker, declarative_base
+from sqlalchemy import create_engine, event, Column, String, Float, DateTime, JSON, Boolean, Text, Integer
+from sqlalchemy.orm import Session, sessionmaker, declarative_base
+from sqlalchemy.pool import NullPool
 from datetime import datetime
 from pgvector.sqlalchemy import Vector
 
+import tenancy
 from embeddings import EMBED_DIM
 
 # URLs
 POSTGRES_URL = os.environ["POSTGRES_URL"]
 REDIS_URL = os.environ["REDIS_URL"]
 
-# SQLAlchemy setup
+# SQLAlchemy setup. `engine` is what the app queries through; once init_db has
+# set up row-level security, every transaction on it runs as APP_DB_ROLE, a
+# role without superuser or BYPASSRLS, so the policies apply to it
+# (_set_tenant). Schema changes at startup go through `admin_engine`, as the
+# login role.
 engine = create_engine(POSTGRES_URL, pool_pre_ping=True)
+admin_engine = create_engine(POSTGRES_URL, poolclass=NullPool)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
+
+APP_DB_ROLE = os.getenv("APP_DB_ROLE", "ember_app")
+# Tables whose rows belong to one user, guarded by row-level security. Added
+# a few at a time, each batch after checking every path that reads or writes
+# it runs with a tenant or as system (see tenancy.py).
+RLS_TABLES = ("semantic_facts", "memory_embeddings", "wellbeing_checkins", "decisions")
+_rls = {"role": None, "enforced": False, "reason": "not set up yet"}
+
+
+@event.listens_for(Session, "after_begin")
+def _set_tenant(session, transaction, connection):
+    """At the start of every transaction: become the app role and tell
+    Postgres whose transaction this is (tenancy.py).
+
+    Both are transaction-local (SET LOCAL, set_config(..., true)), so nothing
+    a rollback, a pool reset or an earlier user's request did can carry over.
+    A session-level SET ROLE on connect is not enough: issued inside the
+    connection's first transaction, the pool's rollback-on-return undoes it,
+    and every later checkout would run as the login role, which skips RLS."""
+    if connection.dialect.name != "postgresql":
+        return
+    role = _rls["role"]
+    sql = "SELECT set_config('ember.user_id', %(u)s, true), set_config('ember.system', %(s)s, true)"
+    if role:
+        sql = f'SET LOCAL ROLE "{role}"; ' + sql
+    connection.exec_driver_sql(
+        sql, {"u": tenancy.current_user() or "", "s": "on" if tenancy.is_system() else "off"},
+    )
+
+
+def rls_status() -> dict:
+    return {"enforced": _rls["enforced"], "role": _rls["role"], "tables": list(RLS_TABLES), "reason": _rls["reason"]}
 
 # Models
 class User(Base):
@@ -540,16 +579,74 @@ redis_client = redis.Redis.from_url(REDIS_URL, decode_responses=True)
 from sqlalchemy import text
 
 def init_db():
-    with engine.begin() as conn:
+    with admin_engine.begin() as conn:
         conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-    Base.metadata.create_all(bind=engine)
+    Base.metadata.create_all(bind=admin_engine)
     _add_new_columns()
     _match_embedding_dim()
+    setup_rls()
+
+
+_POLICY = (
+    "current_setting('ember.system', true) = 'on' "
+    "OR user_id = current_setting('ember.user_id', true)"
+)
+
+
+def setup_rls(tables=RLS_TABLES, role: str = APP_DB_ROLE) -> dict:
+    """Create the app role if it can, grant it the tables, and put the tenant
+    policy on `tables`. Idempotent; runs at every start.
+
+    Enforced only when the app's connections can become a role that has
+    neither superuser nor BYPASSRLS: Postgres never applies policies to those.
+    Otherwise the app still runs, the policies sit unused, and the reason is
+    logged and kept in rls_status()."""
+    with admin_engine.begin() as conn:
+        me = conn.execute(text(
+            "SELECT current_user, rolsuper, rolcreaterole FROM pg_roles WHERE rolname = current_user"
+        )).first()
+        exists = conn.execute(text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": role}).scalar()
+        if not exists and (me.rolsuper or me.rolcreaterole):
+            conn.execute(text(f'CREATE ROLE "{role}" NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE'))
+            exists = True
+        if exists:
+            bad = conn.execute(text("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = :r"), {"r": role}).scalar()
+            member = conn.execute(text("SELECT pg_has_role(current_user, :r, 'MEMBER')"), {"r": role}).scalar()
+            if not member and me.rolsuper:
+                member = True  # a superuser can SET ROLE to anyone
+            if exists and not bad:
+                conn.execute(text(f'GRANT USAGE ON SCHEMA public TO "{role}"'))
+                conn.execute(text(f'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "{role}"'))
+                conn.execute(text(f'GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO "{role}"'))
+                # Tables made later by this login role (LangGraph's, new models)
+                conn.execute(text(f'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO "{role}"'))
+                conn.execute(text(f'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO "{role}"'))
+        else:
+            bad, member = True, False
+
+        for table in tables:
+            conn.execute(text(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"))
+            # FORCE: the policy binds the table's owner too, for deployments
+            # where the app logs in as the owner rather than switching role.
+            conn.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
+            conn.execute(text(f"DROP POLICY IF EXISTS ember_tenant ON {table}"))
+            conn.execute(text(f"CREATE POLICY ember_tenant ON {table} USING ({_POLICY}) WITH CHECK ({_POLICY})"))
+
+    if exists and not bad and member:
+        _rls.update(role=role, enforced=True, reason="ok")
+        print(f"[init_db] row-level security on: {', '.join(tables)} (as role {role})")
+    else:
+        why = (f"role {role} doesn't exist and {me.current_user} can't create it" if not exists
+               else f"role {role} is a superuser or has BYPASSRLS" if bad
+               else f"{me.current_user} can't SET ROLE {role}")
+        _rls.update(role=None, enforced=False, reason=why)
+        print(f"[init_db] WARNING: row-level security NOT enforced: {why}")
+    return rls_status()
 
 
 def _add_new_columns():
     """Columns added after their table existed; create_all() won't add them."""
-    with engine.begin() as conn:
+    with admin_engine.begin() as conn:
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS durability VARCHAR"))
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS valid_until TIMESTAMP"))
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS valid_until_hint VARCHAR"))
@@ -587,7 +684,7 @@ def _match_embedding_dim():
     compared with the new model's anyway, so the column is dropped and
     recreated empty; `python reembed.py` rebuilds it from the stored text.
     """
-    with engine.begin() as conn:
+    with admin_engine.begin() as conn:
         for table in _VECTOR_TABLES:
             current = conn.execute(text(
                 "SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a "

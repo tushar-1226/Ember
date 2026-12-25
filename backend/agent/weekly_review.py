@@ -24,6 +24,7 @@ Early in a week (Monday or Tuesday) the week to review is the last one, if
 it wasn't reviewed; otherwise it's the current one.
 """
 
+from ids import new_id
 import uuid
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
@@ -302,7 +303,7 @@ def save_review(
     with SessionLocal() as db:
         r = db.query(WeeklyReview).filter(WeeklyReview.user_id == user_id, WeeklyReview.week_start == key).first()
         if r is None:
-            r = WeeklyReview(id=str(uuid.uuid4()), user_id=user_id, week_start=key, intentions=[], created_at=now)
+            r = WeeklyReview(id=new_id(), user_id=user_id, week_start=key, intentions=[], created_at=now)
             db.add(r)
         if went_well is not None:
             r.went_well = went_well.strip()[:MAX_NOTE] or None

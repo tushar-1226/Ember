@@ -14,6 +14,7 @@ most right after it is made and more with every day it stays open. Running both
 through one scorer would mean tuning a curve against itself.
 """
 
+from ids import new_id
 import os
 import re
 import uuid
@@ -137,7 +138,7 @@ def add_open_loop(
             if overlap >= 0.6:
                 return None  # same commitment, restated
 
-        loop_id = str(uuid.uuid4())
+        loop_id = new_id()
         db.add(OpenLoop(
             id=loop_id,
             user_id=user_id,

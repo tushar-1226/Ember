@@ -18,6 +18,7 @@ A subscription the push service reports gone (404 or 410: the user revoked
 permission, cleared site data or uninstalled the browser) is deleted.
 """
 
+from ids import new_id
 import asyncio
 import base64
 import json
@@ -121,7 +122,7 @@ def subscribe(user_id: str, endpoint: str, p256dh: str, auth: str, label: Option
                     .first()
                 )
                 db.delete(oldest)
-            row = PushSubscription(id=str(uuid.uuid4()), endpoint=endpoint)
+            row = PushSubscription(id=new_id(), endpoint=endpoint)
             db.add(row)
         row.user_id = user_id
         row.p256dh = p256dh

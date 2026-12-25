@@ -13,6 +13,7 @@ them is the weekly reflection's, and only while the user allows it (Privacy
 Center). This is not medical advice and doesn't pretend to be.
 """
 
+from ids import new_id
 import uuid
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
@@ -83,7 +84,7 @@ def upsert(user_id: str, day: str, mood=None, energy=None, stress=None, sleep_ho
     with SessionLocal() as db:
         c = db.query(WellbeingCheckin).filter(WellbeingCheckin.user_id == user_id, WellbeingCheckin.day == d.isoformat()).first()
         if not c:
-            c = WellbeingCheckin(id=str(uuid.uuid4()), user_id=user_id, day=d.isoformat())
+            c = WellbeingCheckin(id=new_id(), user_id=user_id, day=d.isoformat())
             db.add(c)
         for k, v in values.items():
             setattr(c, k, v)

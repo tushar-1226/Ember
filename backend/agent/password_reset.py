@@ -19,6 +19,7 @@ An account made with Google has no password; a reset gives it one, which is
 fine, since only the owner of the address gets the link.
 """
 
+from ids import new_id
 import asyncio
 import hashlib
 import os
@@ -63,7 +64,7 @@ def create_token(user_id: str, now: Optional[datetime] = None) -> str:
             PasswordReset.user_id == user_id, PasswordReset.used_at.is_(None)
         ).update({PasswordReset.used_at: now}, synchronize_session=False)
         db.add(PasswordReset(
-            id=str(uuid.uuid4()), user_id=user_id, token_hash=_hash(token),
+            id=new_id(), user_id=user_id, token_hash=_hash(token),
             created_at=now, expires_at=now + timedelta(minutes=TOKEN_MINUTES),
         ))
         db.commit()

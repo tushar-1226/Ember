@@ -27,6 +27,7 @@ and compared with the user's local dates. A floating time (no zone in the
 file) is read in the user's zone.
 """
 
+from ids import new_id
 import asyncio
 import base64
 import hashlib
@@ -255,7 +256,7 @@ def list_feeds(user_id: str) -> List[Dict[str, Any]]:
 def _store_events(db, user_id: str, feed_id: str, events: List[Dict[str, Any]]) -> None:
     db.query(CalendarEvent).filter(CalendarEvent.feed_id == feed_id).delete(synchronize_session=False)
     for e in events:
-        db.add(CalendarEvent(id=str(uuid.uuid4()), user_id=user_id, feed_id=feed_id, **e))
+        db.add(CalendarEvent(id=new_id(), user_id=user_id, feed_id=feed_id, **e))
 
 
 async def add_feed(user_id: str, url: str, label: Optional[str] = None, now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -277,7 +278,7 @@ async def add_feed(user_id: str, url: str, label: Optional[str] = None, now: Opt
     now = now or datetime.utcnow()
     with SessionLocal() as db:
         feed = CalendarFeed(
-            id=str(uuid.uuid4()), user_id=user_id,
+            id=new_id(), user_id=user_id,
             label=((label or "").strip()[:80] or name or urlparse(url).hostname),
             host=urlparse(url).hostname, url_encrypted=encrypt(url),
             last_synced_at=now, event_count=len(events), created_at=now,

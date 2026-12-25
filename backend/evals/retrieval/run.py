@@ -251,6 +251,8 @@ def load_validity() -> Dict[str, str]:
 def seed(corpus: List[dict], cache: EmbeddingCache, embed_passage) -> None:
     """Replace the eval user's memories with the corpus."""
     from database import SessionLocal, SemanticFact, ProceduralWorkflow, MemoryEmbedding, init_db
+    import tenancy
+    tenancy.set_system()  # the eval user is no signed-in tenant (tenancy.py)
     from agent.memory import resolve_valid_until
 
     init_db()

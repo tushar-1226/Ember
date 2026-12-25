@@ -24,6 +24,7 @@ reports the user's time zone; until it has, there is no summary (no one
 knows when their morning is) and the agent reads times as UTC.
 """
 
+from ids import new_id
 import asyncio
 import os
 import uuid
@@ -209,7 +210,7 @@ def add_notification(
 ) -> Dict[str, Any]:
     with SessionLocal() as db:
         n = Notification(
-            id=str(uuid.uuid4()), user_id=user_id, kind=kind, title=title[:120], body=body[:MAX_TEXT * 2],
+            id=new_id(), user_id=user_id, kind=kind, title=title[:120], body=body[:MAX_TEXT * 2],
             url=url, loop_id=loop_id, created_at=datetime.utcnow(),
         )
         db.add(n)

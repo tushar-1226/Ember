@@ -12,6 +12,7 @@ memory, so later advice can draw on them.
 Calibration compares how sure the user was with how things turned out.
 """
 
+from ids import new_id
 import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -81,7 +82,7 @@ def create(
     if confidence is not None:
         confidence = max(0, min(100, int(confidence)))
     d = Decision(
-        id=str(uuid.uuid4()),
+        id=new_id(),
         user_id=user_id,
         title=title,
         context=_clip(context),
