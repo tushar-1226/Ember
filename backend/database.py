@@ -1,6 +1,6 @@
 import os
 import redis
-from sqlalchemy import create_engine, event, Column, String, Float, DateTime, JSON, Boolean, Text, Integer
+from sqlalchemy import create_engine, event, Column, String, Float, DateTime, JSON, Boolean, Text, Integer, UniqueConstraint
 from sqlalchemy.orm import Session, sessionmaker, declarative_base
 from sqlalchemy.pool import NullPool
 from datetime import datetime
@@ -27,7 +27,7 @@ APP_DB_ROLE = os.getenv("APP_DB_ROLE", "ember_app")
 # Tables whose rows belong to one user, guarded by row-level security. Added
 # a few at a time, each batch after checking every path that reads or writes
 # it runs with a tenant or as system (see tenancy.py).
-RLS_TABLES = ("semantic_facts", "memory_embeddings", "wellbeing_checkins", "decisions")
+RLS_TABLES = ("semantic_facts", "memory_embeddings", "wellbeing_checkins", "decisions", "meeting_briefs")
 _rls = {"role": None, "enforced": False, "reason": "not set up yet"}
 
 
@@ -371,6 +371,10 @@ class ReminderSettings(Base):
     review_day = Column(Integer, default=6)
     review_hour = Column(Integer, default=18)
     last_review_nudge_on = Column(String, nullable=True)  # the reviewed week's Monday
+    # Meeting briefs (agent/meeting_brief.py): minutes before a meeting, 0 = off;
+    # and whether to ask "how did it go?" afterwards.
+    brief_lead_minutes = Column(Integer, default=15)
+    followup_enabled = Column(Boolean, default=True)
 
 
 class WeeklyReview(Base):
@@ -439,8 +443,10 @@ class CalendarFeed(Base):
 
 class CalendarEvent(Base):
     """One occurrence of an event from a feed, inside the window Ember keeps
-    (a week back, two months ahead). Rebuilt on every sync. Only what Ember
-    uses is kept: no descriptions, no attendees."""
+    (a week back, two months ahead). Rebuilt on every sync, so `id` changes;
+    `occurrence_key` doesn't, and is what a meeting brief hangs on. Only what
+    Ember uses is kept: no descriptions, and of attendees only their names and
+    a keyed hash of their email (agent/calendar_feeds.py)."""
     __tablename__ = "calendar_events"
     id = Column(String, primary_key=True)
     user_id = Column(String, index=True, nullable=False)
@@ -452,6 +458,33 @@ class CalendarEvent(Base):
     starts_at = Column(DateTime, index=True)
     ends_at = Column(DateTime)
     all_day = Column(Boolean, default=False)
+    uid = Column(String, nullable=True)                     # the iCal UID: one per series
+    occurrence_key = Column(String, nullable=True, index=True)
+    # [{"name": "Rahul Mehta", "email_hash": "..."}], the user themself left out
+    attendees = Column(JSON, nullable=True)
+
+
+class MeetingBrief(Base):
+    """What Ember knows about one meeting occurrence (agent/meeting_brief.py):
+    the cached summary, whether the brief and the after-meeting question went
+    out, and the user's own note afterwards. Keyed by the event's stable
+    occurrence_key, since calendar rows are rebuilt on every sync."""
+    __tablename__ = "meeting_briefs"
+    __table_args__ = (UniqueConstraint("user_id", "occurrence_key", name="uq_meeting_brief_occurrence"),)
+    id = Column(String, primary_key=True)
+    user_id = Column(String, index=True, nullable=False)
+    occurrence_key = Column(String, nullable=False, index=True)
+    series_uid = Column(String, nullable=True, index=True)
+    title = Column(String)
+    starts_at = Column(DateTime)
+    ends_at = Column(DateTime)
+    summary = Column(Text, nullable=True)
+    summary_hash = Column(String, nullable=True)   # of the facts the summary was written from
+    notified_at = Column(DateTime, nullable=True)
+    followup_sent_at = Column(DateTime, nullable=True)
+    note = Column(Text, nullable=True)
+    noted_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
 
 
 class CalendarExport(Base):
@@ -684,6 +717,12 @@ def _add_new_columns():
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS expiry_source VARCHAR"))
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS no_resurface BOOLEAN DEFAULT FALSE"))
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS last_used_at TIMESTAMP"))
+        conn.execute(text("ALTER TABLE calendar_events ADD COLUMN IF NOT EXISTS uid VARCHAR"))
+        conn.execute(text("ALTER TABLE calendar_events ADD COLUMN IF NOT EXISTS occurrence_key VARCHAR"))
+        conn.execute(text("ALTER TABLE calendar_events ADD COLUMN IF NOT EXISTS attendees JSON"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_calendar_events_occurrence_key ON calendar_events (occurrence_key)"))
+        conn.execute(text("ALTER TABLE reminder_settings ADD COLUMN IF NOT EXISTS brief_lead_minutes INTEGER DEFAULT 15"))
+        conn.execute(text("ALTER TABLE reminder_settings ADD COLUMN IF NOT EXISTS followup_enabled BOOLEAN DEFAULT TRUE"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_semantic_facts_expires_at ON semantic_facts (expires_at)"))
         conn.execute(text("ALTER TABLE privacy_settings ADD COLUMN IF NOT EXISTS category_retention TEXT DEFAULT '{}'"))
         conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub VARCHAR"))

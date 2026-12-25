@@ -44,6 +44,7 @@ MAX_TEXT = 300
 DEFAULTS = {
     "enabled": True, "digest_enabled": True, "digest_hour": 9, "timezone": None,
     "review_enabled": True, "review_day": 6, "review_hour": 18,
+    "brief_lead_minutes": 15, "followup_enabled": True,
 }
 _KEYS = tuple(DEFAULTS)
 
@@ -72,6 +73,8 @@ def get_settings(user_id: str) -> Dict[str, Any]:
             "review_enabled": row.review_enabled is not False,
             "review_day": row.review_day if row.review_day is not None else 6,
             "review_hour": row.review_hour if row.review_hour is not None else 18,
+            "brief_lead_minutes": 15 if row.brief_lead_minutes is None else row.brief_lead_minutes,
+            "followup_enabled": row.followup_enabled is not False,
         }
 
 
@@ -85,6 +88,11 @@ def save_settings(user_id: str, **changes: Any) -> Dict[str, Any]:
             v = changes[key]
             if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= top:
                 raise ValueError(f"{key} must be 0 to {top}.")
+    if changes.get("brief_lead_minutes") is not None:
+        from agent.meeting_brief import LEAD_CHOICES
+        v = changes["brief_lead_minutes"]
+        if isinstance(v, bool) or v not in LEAD_CHOICES:
+            raise ValueError("brief_lead_minutes must be one of " + ", ".join(map(str, LEAD_CHOICES)) + ".")
     with SessionLocal() as db:
         row = db.query(ReminderSettings).filter(ReminderSettings.user_id == user_id).first()
         if not row:
@@ -397,6 +405,11 @@ async def sweep_once(now: Optional[datetime] = None, send=None) -> Dict[str, int
             sent["digests"] += 1
 
     sent["reviews"] = await _review_nudges(now, send)
+    try:
+        from agent.meeting_brief import sweep as brief_sweep
+        sent.update(await brief_sweep(now, send))
+    except Exception as e:
+        print(f"Meeting brief sweep failed: {type(e).__name__}: {e}")
     return sent
 
 

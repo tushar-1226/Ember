@@ -13,6 +13,7 @@ import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { AppPage } from "@/components/app-page";
 import { CommitmentRow } from "@/components/commitment-row";
+import { MeetingBriefPanel } from "@/components/meeting-brief";
 import { ResurfacingCard } from "@/components/resurfacing-card";
 import {
   getAgenda,
@@ -82,12 +83,22 @@ export default function TodayPage() {
   const [onboarding, setOnboarding] = useState<OnboardingStatus | null>(null);
   const [startersDismissed, setStartersDismissed] = useState(true);
   const [agenda, setAgenda] = useState<Agenda | null>(null);
+  const [openBrief, setOpenBrief] = useState<string | null>(null);
 
   useEffect(() => {
     getAgenda(1)
       .then(setAgenda)
       .catch(() => setAgenda(null));
+    // A brief or after-meeting notification links here with ?brief=<key>.
+    const key = new URLSearchParams(window.location.search).get("brief");
+    // Read after mount: the server render has no URL to read it from.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (key) setOpenBrief(key);
   }, []);
+
+  function toggleBrief(key: string) {
+    setOpenBrief((cur) => (cur === key ? null : key));
+  }
 
   const load = useCallback(() => {
     getBrief()
@@ -208,6 +219,13 @@ export default function TodayPage() {
             </section>
           )}
 
+          {/* Opened from a notification for a meeting that isn't on today's list. */}
+          {openBrief && !agenda?.events.some((e) => e.key === openBrief) && (
+            <div className="mt-6">
+              <MeetingBriefPanel briefKey={openBrief} onClose={() => setOpenBrief(null)} />
+            </div>
+          )}
+
           <div className="mt-6 grid items-start gap-4 lg:grid-cols-[1fr_380px]">
             <div className="space-y-4">
               {agenda && agenda.feeds > 0 && (
@@ -218,15 +236,39 @@ export default function TodayPage() {
                     <ul className="space-y-2">
                       {agenda.events.map((e) => {
                         const past = !e.all_day && new Date(e.end_local).getTime() < now.getTime() - 60_000 && agenda.timezone === Intl.DateTimeFormat().resolvedOptions().timeZone;
+                        const canBrief = !e.all_day && !!e.key;
                         return (
-                          <li key={e.id} className="flex gap-4">
-                            <span className={`w-14 shrink-0 font-mono text-[12px] tabular-nums ${past ? "text-faint" : "text-muted"}`}>
-                              {e.all_day ? "all day" : e.time}
-                            </span>
-                            <span className="min-w-0">
-                              <span className={`block text-[14px] ${past ? "text-muted" : "text-foreground"}`}>{e.title}</span>
-                              {e.location && <span className="block truncate text-[12px] text-faint">{e.location}</span>}
-                            </span>
+                          <li key={e.id}>
+                            <div className="flex gap-4">
+                              <span className={`w-14 shrink-0 font-mono text-[12px] tabular-nums ${past ? "text-faint" : "text-muted"}`}>
+                                {e.all_day ? "all day" : e.time}
+                              </span>
+                              <span className="min-w-0 flex-1">
+                                <span className={`block text-[14px] ${past ? "text-muted" : "text-foreground"}`}>{e.title}</span>
+                                {(e.location || e.attendees?.length > 0) && (
+                                  <span className="block truncate text-[12px] text-faint">
+                                    {[e.attendees?.length ? `with ${e.attendees.slice(0, 3).join(", ")}${e.attendees.length > 3 ? ` +${e.attendees.length - 3}` : ""}` : null, e.location]
+                                      .filter(Boolean)
+                                      .join(" · ")}
+                                  </span>
+                                )}
+                              </span>
+                              {canBrief && (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleBrief(e.key as string)}
+                                  aria-expanded={openBrief === e.key}
+                                  className={linkAction}
+                                >
+                                  {openBrief === e.key ? "hide" : past ? "note" : "brief"}
+                                </button>
+                              )}
+                            </div>
+                            {canBrief && openBrief === e.key && (
+                              <div className="mt-3">
+                                <MeetingBriefPanel briefKey={e.key as string} onClose={() => setOpenBrief(null)} />
+                              </div>
+                            )}
                           </li>
                         );
                       })}

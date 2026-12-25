@@ -140,6 +140,30 @@ def set_reminder(what: str, when: str, config: RunnableConfig) -> str:
 
 tools.append(set_reminder)
 
+
+@_tool
+async def meeting_brief(config: RunnableConfig) -> str:
+    """Prepare the user for their next meeting: who is in it, what Ember knows about each person (facts,
+    open commitments, decisions, when they last came up) and the user's note from last time. Use it when
+    the user asks about their next or upcoming meeting, or for a brief before it."""
+    cfg = (config or {}).get("configurable", {}) or {}
+    user_id = cfg.get("user_id")
+    if not user_id:
+        return "Meeting briefs need a signed-in user."
+    try:
+        from agent import meeting_brief as mb
+        key = mb.next_key(user_id)
+        if not key:
+            return "There is no meeting on the user's connected calendars in the coming week."
+        brief = await mb.get_brief(user_id, key, with_summary=False)
+        return mb.notes_text(brief) if brief else "Couldn't find that meeting."
+    except Exception as e:
+        print(f"  meeting_brief failed: {type(e).__name__}: {e}")
+        return "Couldn't build the brief just now."
+
+
+tools.append(meeting_brief)
+
 SERVER_CODING_TOOL_NAMES = {t.name for t in CODING_TOOLS}
 WEB_TOOL_NAMES = {"google_search", "scrape_url"}
 REMINDER_TOOL_NAMES = {"set_reminder"}
@@ -179,6 +203,9 @@ def resolve_tools(config: RunnableConfig | None) -> list:
     # past: neither may set a reminder.
     if cfg.get("temporary") or cfg.get("as_of") or not cfg.get("user_id"):
         active = [t for t in active if t.name not in REMINDER_TOOL_NAMES]
+    # A brief is about the present, which a time-travel answer doesn't know.
+    if cfg.get("as_of") or not cfg.get("user_id"):
+        active = [t for t in active if t.name != "meeting_brief"]
 
     return active
 

@@ -25,7 +25,7 @@ import database
 from database import (
     Base, ApiKey, ChatMessage, ChatSession, OpenLoop, PrivacySettings, ProceduralWorkflow,
     SemanticFact, UploadedFile, UserConnection, UserProfile, AmbientEvent, WeeklyReflection, Decision, WellbeingCheckin,
-    WeeklyReview, CalendarFeed, CalendarEvent, CalendarExport, PasswordReset, Resurfacing,
+    WeeklyReview, CalendarFeed, CalendarEvent, CalendarExport, PasswordReset, Resurfacing, MeetingBrief,
 )
 import main
 import agent.brief as brief
@@ -55,7 +55,7 @@ def install_db():
     Base.metadata.create_all(bind=engine, tables=[t.__table__ for t in (
         ApiKey, ChatMessage, ChatSession, OpenLoop, PrivacySettings, ProceduralWorkflow, SemanticFact,
         UploadedFile, UserConnection, UserProfile, AmbientEvent, WeeklyReflection, Decision, WellbeingCheckin,
-        WeeklyReview, CalendarFeed, CalendarEvent, CalendarExport, PasswordReset, Resurfacing,
+        WeeklyReview, CalendarFeed, CalendarEvent, CalendarExport, PasswordReset, Resurfacing, MeetingBrief,
     )])
     # pgvector's column type doesn't exist in SQLite; a plain table is enough
     # for the deletes under test.
@@ -172,7 +172,7 @@ def run():
     check("preview finds past versions too", {f["id"] for f in preview["facts"]} == {"t-old", "t-new"})
     check("preview finds workflows and commitments", len(preview["workflows"]) == 1 and len(preview["commitments"]) == 1)
     r = client.post("/privacy/forget-topic", json={"topic": "therapy"}).json()
-    check("forget reports what it deleted", r == {"facts": 2, "workflows": 1, "commitments": 1})
+    check("forget reports what it deleted", r == {"facts": 2, "workflows": 1, "commitments": 1, "notes": 0})
     with SessionLocal() as db:
         left = {f.id for f in db.query(SemanticFact).all()}
     check("the facts are gone", not ({"t-old", "t-new"} & left) and "keep" in left)

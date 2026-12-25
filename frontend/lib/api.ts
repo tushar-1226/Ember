@@ -612,6 +612,7 @@ export type PrivacySummary = {
     checkins: number;
     reviews: number;
     calendars: number;
+    meeting_notes: number;
     chats: number;
     messages: number;
     files: number;
@@ -627,6 +628,7 @@ export type TopicMatches = {
   facts: { id: string; text: string; status: string }[];
   workflows: { id: string; text: string }[];
   commitments: { id: string; text: string; status: string }[];
+  notes: { id: string; text: string }[];
 };
 
 export const getPrivacy = () => getJSON<PrivacySummary>("/privacy");
@@ -635,7 +637,9 @@ export const savePrivacySettings = (update: Partial<PrivacySettings>) =>
 export const getTopicMatches = (topic: string) =>
   getJSON<TopicMatches>(`/privacy/topic?q=${encodeURIComponent(topic)}`);
 export const forgetTopic = (topic: string) =>
-  sendJSON<{ facts: number; workflows: number; commitments: number }>("/privacy/forget-topic", "POST", { topic });
+  sendJSON<{ facts: number; workflows: number; commitments: number; notes: number }>("/privacy/forget-topic", "POST", {
+    topic,
+  });
 
 // ---------------------------------------------------------------------------
 // People  (task: the others in the user's life, as Ember has heard about them)
@@ -1107,12 +1111,27 @@ export type ReminderSettings = {
   review_enabled: boolean;
   review_day: number;
   review_hour: number;
+  /** Minutes before a meeting its brief goes out; 0 is off. */
+  brief_lead_minutes: number;
+  /** Ask "how did it go?" after meetings. */
+  followup_enabled: boolean;
   push_available: boolean;
   devices: PushDevice[];
 };
 
 export type ReminderSettingsUpdate = Partial<
-  Pick<ReminderSettings, "enabled" | "digest_enabled" | "digest_hour" | "timezone" | "review_enabled" | "review_day" | "review_hour">
+  Pick<
+    ReminderSettings,
+    | "enabled"
+    | "digest_enabled"
+    | "digest_hour"
+    | "timezone"
+    | "review_enabled"
+    | "review_day"
+    | "review_hour"
+    | "brief_lead_minutes"
+    | "followup_enabled"
+  >
 >;
 
 export const getReminderSettings = () => getJSON<ReminderSettings>("/reminders/settings");
@@ -1235,6 +1254,10 @@ export type CalendarEventItem = {
   /** Local "HH:MM", or null for all-day. */
   time: string | null;
   calendar: string | null;
+  /** Stable across calendar syncs; what a meeting brief is fetched by. */
+  key: string | null;
+  /** Names of the other people invited. */
+  attendees: string[];
 };
 
 export type Agenda = { today: string; timezone: string | null; events: CalendarEventItem[]; feeds: number };
@@ -1247,6 +1270,54 @@ export const syncCalendarFeed = (id: string) =>
 export const removeCalendarFeed = (id: string) =>
   sendJSON<{ status: string }>(`/calendar/feeds/${encodeURIComponent(id)}`, "DELETE");
 export const getAgenda = (days = 1) => getJSON<Agenda>(`/calendar/agenda?days=${days}`);
+// ---------------------------------------------------------------------------
+// Meeting briefs  (task: what Ember knows about the people in a meeting)
+// ---------------------------------------------------------------------------
+export type BriefPerson = {
+  /** The attendee's name as the calendar gives it, or the person's name in Ember. */
+  name: string | null;
+  /** The person's key in Ember (see /people), or null when not matched. */
+  key: string | null;
+  match: "name" | "first_name" | "title" | "ambiguous" | null;
+  /** For "ambiguous": the people the name could be. */
+  candidates: string[];
+  relation?: string | null;
+  last_mentioned?: string | null;
+  days_since_mentioned?: number | null;
+  facts?: string[];
+  open_commitments?: { id: string; description: string }[];
+  decisions?: { id: string; title: string }[];
+  birthday?: { next: string; days_until: number } | null;
+};
+
+export type MeetingBrief = {
+  key: string;
+  event_id: string | null;
+  title: string | null;
+  location: string | null;
+  all_day: boolean;
+  starts_at: string | null;
+  ends_at: string | null;
+  start_local: string | null;
+  end_local: string | null;
+  time: string | null;
+  ended: boolean;
+  people: BriefPerson[];
+  last_time: { date: string | null; note: string } | null;
+  note: string | null;
+  noted_at: string | null;
+  summary: string | null;
+};
+
+export const getMeetingBrief = (key: string) =>
+  getJSON<MeetingBrief>(`/calendar/briefs/${encodeURIComponent(key)}`);
+export const saveMeetingNote = (key: string, note: string) =>
+  sendJSON<{ key: string; title: string | null; note: string | null; noted_at: string | null }>(
+    `/calendar/briefs/${encodeURIComponent(key)}/note`,
+    "PUT",
+    { note }
+  );
+
 export const createCalendarExport = () => sendJSON<{ url: string }>("/calendar/export", "POST");
 export const disableCalendarExport = () => sendJSON<{ status: string }>("/calendar/export", "DELETE");
 

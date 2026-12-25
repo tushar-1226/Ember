@@ -274,7 +274,7 @@ async def delete_account(user_id: str = Depends(get_current_user)):
         Resurfacing, UserConnection, AmbientEvent, FlowerSettings, OpenLoop,
         ApiKey, CliAuthRequest, WeeklyReflection, PrivacySettings, Decision, WellbeingCheckin,
         PasswordReset, ReminderSettings, Notification, PushSubscription, WeeklyReview,
-        CalendarFeed, CalendarEvent, CalendarExport,
+        CalendarFeed, CalendarEvent, CalendarExport, MeetingBrief,
     )
     with SessionLocal() as db:
         session_ids = [r[0] for r in db.query(ChatSession.id).filter(ChatSession.user_id == user_id).all()]
@@ -307,6 +307,7 @@ async def delete_account(user_id: str = Depends(get_current_user)):
         db.query(CalendarEvent).filter(CalendarEvent.user_id == user_id).delete(synchronize_session=False)
         db.query(CalendarFeed).filter(CalendarFeed.user_id == user_id).delete(synchronize_session=False)
         db.query(CalendarExport).filter(CalendarExport.user_id == user_id).delete(synchronize_session=False)
+        db.query(MeetingBrief).filter(MeetingBrief.user_id == user_id).delete(synchronize_session=False)
         db.query(PasswordReset).filter(PasswordReset.user_id == user_id).delete(synchronize_session=False)
         db.query(User).filter(User.id == user_id).delete(synchronize_session=False)
         db.commit()
@@ -1433,6 +1434,8 @@ class ReminderSettingsUpdate(BaseModel):
     review_enabled: Optional[bool] = None
     review_day: Optional[int] = None
     review_hour: Optional[int] = None
+    brief_lead_minutes: Optional[int] = None
+    followup_enabled: Optional[bool] = None
 
 
 def _reminder_state(user_id: str) -> dict:
@@ -1460,6 +1463,48 @@ async def put_reminder_settings(payload: ReminderSettingsUpdate, user_id: str = 
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return _reminder_state(user_id)
+
+
+# ---- Meeting briefs (agent/meeting_brief.py) ----
+
+@app.get("/calendar/briefs/next")
+async def next_meeting_brief(user_id: str = Depends(get_current_user)):
+    """The brief for the next meeting in the coming week, or null."""
+    from agent import meeting_brief
+    key = meeting_brief.next_key(user_id)
+    return await meeting_brief.get_brief(user_id, key) if key else None
+
+
+@app.get("/calendar/briefs/{key}")
+async def get_meeting_brief(key: str, summary: bool = True, user_id: str = Depends(get_current_user)):
+    """What Ember knows about the people in one meeting, by its occurrence key."""
+    from agent import meeting_brief
+    brief = await meeting_brief.get_brief(user_id, key[:64], with_summary=summary)
+    if brief is None:
+        raise HTTPException(status_code=404, detail="Meeting not found.")
+    return brief
+
+
+class MeetingNoteRequest(BaseModel):
+    note: str
+
+
+@app.put("/calendar/briefs/{key}/note")
+async def put_meeting_note(key: str, payload: MeetingNoteRequest, user_id: str = Depends(get_current_user)):
+    """The user's note after a meeting. Shown next time it happens, and
+    learned from like a chat message (memory pause and blocked topics apply)."""
+    from agent import meeting_brief
+    from agent.extractor import extract_memories_background
+    saved = meeting_brief.save_note(user_id, key[:64], payload.note)
+    if saved is None:
+        raise HTTPException(status_code=404, detail="Meeting not found.")
+    if saved["note"]:
+        brief = meeting_brief.build(user_id, key[:64])
+        names = [p["name"] for p in (brief or {}).get("people", []) if p.get("key") or p.get("name")]
+        text_ = meeting_brief.note_for_memory(saved["title"], names, saved["starts_at"], saved["note"])
+        asyncio.create_task(extract_memories_background(text_, user_id, update_profile=False))
+    saved.pop("starts_at", None)
+    return saved
 
 
 @app.get("/push/key")
@@ -2531,7 +2576,7 @@ def _export_notifications(user_id: str) -> list:
 async def export_user_data(user_id: str = Depends(get_current_user)):
     """Download everything Ember remembers about this user as a single JSON file."""
     from fastapi import Response
-    from database import SemanticFact, ProceduralWorkflow, OpenLoop, Decision, WellbeingCheckin
+    from database import SemanticFact, ProceduralWorkflow, OpenLoop, Decision, WellbeingCheckin, MeetingBrief
     from agent.decisions import serialize as serialize_decision
     from agent.open_loops import _serialize as serialize_loop
     from agent.wellbeing import serialize as serialize_checkin
@@ -2583,6 +2628,10 @@ async def export_user_data(user_id: str = Depends(get_current_user)):
             "notifications": _export_notifications(user_id),
             "weekly_reviews": _export_reviews(user_id),
             "calendars": _export_calendars(user_id),
+            "meeting_notes": [
+                {"title": b.title, "starts_at": b.starts_at.isoformat() if b.starts_at else None, "note": b.note}
+                for b in db.query(MeetingBrief).filter(MeetingBrief.user_id == user_id, MeetingBrief.note.isnot(None)).all()
+            ],
             "decisions": [serialize_decision(d) for d in db.query(Decision).filter(Decision.user_id == user_id).all()],
             "wellbeing_checkins": [
                 serialize_checkin(c)

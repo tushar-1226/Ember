@@ -230,6 +230,22 @@ def _get_agenda(caller: Caller, args: dict) -> dict:
     return out
 
 
+async def _get_meeting_brief(caller: Caller, args: dict) -> dict:
+    from agent import meeting_brief
+    key = args.get("meeting")
+    if key not in (None, "", "next"):
+        key = _text(args, "meeting", 64)
+    else:
+        key = meeting_brief.next_key(caller.user_id)
+        if not key:
+            return {"brief": None, "note": "No meeting on the user's calendar in the coming week."}
+    brief = await meeting_brief.get_brief(caller.user_id, key)
+    if brief is None:
+        raise ToolError("No meeting has that key. Call get_agenda for the keys.")
+    brief.pop("event_id", None)
+    return {"brief": brief}
+
+
 async def _remember(caller: Caller, args: dict) -> dict:
     from agent import ratelimit
     from agent.extractor import extract_memories_background
@@ -406,6 +422,22 @@ TOOLS: List[Dict[str, Any]] = [
         },
         "annotations": _READ,
         "handler": _get_agenda,
+    },
+    {
+        "name": "get_meeting_brief",
+        "title": "Brief for a meeting",
+        "description": (
+            "Before a meeting: who is in it and what Ember knows about them (relation, recent facts, open "
+            "commitments and decisions that name them, when they last came up), the user's note from the "
+            "last time it happened, and a short summary. Defaults to the next meeting; pass a key from "
+            "get_agenda for another. A name the calendar can't pin to one person is listed with its candidates."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"meeting": {"type": "string", "maxLength": 64, "description": "An event key from get_agenda, or 'next'.", "default": "next"}},
+        },
+        "annotations": _READ,
+        "handler": _get_meeting_brief,
     },
     {
         "name": "remember",

@@ -4,7 +4,9 @@ Calendars, both ways, through iCal links.
 In: the user pastes a calendar's secret iCal address (Google, Outlook,
 iCloud, Proton and Fastmail all offer one). Ember fetches it every
 SYNC_MINUTES, expands repeating events, and keeps the occurrences from a week
-back to two months ahead: title, place and time, nothing else. They show on
+back to two months ahead: title, place, time and who is invited (names only;
+an email is kept as a keyed hash, enough to tell two Rahuls apart and to
+recognise the user themself, never the address). They show on
 Today, in the morning summary and the weekly review, and the chat sees the
 next seven days.
 
@@ -53,6 +55,7 @@ DAYS_AHEAD = 60
 PROMPT_DAYS = 7
 PROMPT_EVENTS = 20
 MAX_REDIRECTS = 3
+MAX_ATTENDEES = 30
 # For tests against a local server only. Never set it in production.
 ALLOW_PRIVATE = os.getenv("CALENDAR_ALLOW_PRIVATE", "").lower() in {"1", "true", "yes"}
 
@@ -81,6 +84,62 @@ def decrypt(token: str) -> str:
         return _fernet().decrypt(token.encode()).decode()
     except InvalidToken:
         raise FeedError("The server's key changed since this calendar was added. Remove it and add it again.")
+
+
+def email_hash(email: str) -> str:
+    """A keyed hash of an email: comparable, not reversible without the server key."""
+    import hmac
+    from agent.auth import get_auth_secret
+    key = hashlib.sha256(b"ember-attendees:" + get_auth_secret().encode()).digest()
+    return hmac.new(key, email.strip().lower().encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def _attendee(addr: Any) -> Optional[Dict[str, str]]:
+    """Name and email hash of one ATTENDEE or ORGANIZER, or None for a room,
+    a resource or someone who declined."""
+    params = getattr(addr, "params", {}) or {}
+    if str(params.get("CUTYPE", "")).upper() in {"ROOM", "RESOURCE"}:
+        return None
+    if str(params.get("PARTSTAT", "")).upper() == "DECLINED":
+        return None
+    raw = str(addr or "")
+    email = raw[7:] if raw.lower().startswith("mailto:") else (raw if "@" in raw else "")
+    name = " ".join(str(params.get("CN", "") or "").replace('"', "").split())
+    if not name or "@" in name:
+        # "rahul.mehta@x.com" -> "Rahul Mehta": a guess, but a better one than nothing
+        local = (email or name).split("@")[0]
+        name = " ".join(w.capitalize() for w in local.replace(".", " ").replace("_", " ").replace("-", " ").split())
+    if not name:
+        return None
+    return {"name": name[:80], "email_hash": email_hash(email) if email else ""}
+
+
+def attendees_of(ev: Any) -> List[Dict[str, str]]:
+    people: List[Dict[str, str]] = []
+    seen = set()
+    raw = []
+    for field in ("ORGANIZER", "ATTENDEE"):
+        v = ev.get(field)
+        if v is None:
+            continue
+        raw.extend(v if isinstance(v, list) else [v])
+    for addr in raw:
+        a = _attendee(addr)
+        if not a:
+            continue
+        ident = a["email_hash"] or a["name"].lower()
+        if ident in seen:
+            continue
+        seen.add(ident)
+        people.append(a)
+        if len(people) >= MAX_ATTENDEES:
+            break
+    return people
+
+
+def occurrence_key(feed_id: str, uid: str, original_start: datetime) -> str:
+    """Stable across syncs for one occurrence: the series and its original start."""
+    return hashlib.sha256(f"{feed_id}|{uid}|{original_start.isoformat()}".encode()).hexdigest()[:32]
 
 
 def normalize_url(raw: str) -> str:
@@ -221,12 +280,24 @@ def parse(data: bytes, tz_name: Optional[str], now: Optional[datetime] = None) -
             ends = _to_utc(e, tz_name) if isinstance(e, datetime) else starts + timedelta(hours=1)
             if ends < starts:
                 ends = starts
+        title = (str(ev.get("SUMMARY") or "").strip() or "Busy")[:200]
+        uid = str(ev.get("UID") or "").strip()[:200] or "title:" + hashlib.sha256(title.encode()).hexdigest()[:16]
+        # A moved occurrence keeps its RECURRENCE-ID: the start it was born with.
+        rid = ev.get("RECURRENCE-ID")
+        original = rid.dt if rid is not None else s
+        if isinstance(original, datetime):
+            original = _to_utc(original, tz_name)
+        else:
+            original = datetime(original.year, original.month, original.day)
         out.append({
-            "title": (str(ev.get("SUMMARY") or "").strip() or "Busy")[:200],
+            "title": title,
             "location": (str(ev.get("LOCATION") or "").strip()[:200] or None),
             "starts_at": starts,
             "ends_at": ends,
             "all_day": all_day,
+            "uid": uid,
+            "original_start": original,
+            "attendees": attendees_of(ev),
         })
         if len(out) >= MAX_EVENTS:
             break
@@ -254,9 +325,21 @@ def list_feeds(user_id: str) -> List[Dict[str, Any]]:
 
 
 def _store_events(db, user_id: str, feed_id: str, events: List[Dict[str, Any]]) -> None:
+    from database import User
     db.query(CalendarEvent).filter(CalendarEvent.feed_id == feed_id).delete(synchronize_session=False)
+    user = db.query(User).filter(User.id == user_id).first()
+    me = email_hash(user.email) if user and user.email else None
+    seen = set()
     for e in events:
-        db.add(CalendarEvent(id=new_id(), user_id=user_id, feed_id=feed_id, **e))
+        e = dict(e)
+        uid = e.pop("uid")
+        key = occurrence_key(feed_id, uid, e.pop("original_start"))
+        if key in seen:
+            continue  # a broken feed can repeat an occurrence
+        seen.add(key)
+        people = [a for a in e.pop("attendees", []) if not (me and a["email_hash"] == me)]
+        db.add(CalendarEvent(id=new_id(), user_id=user_id, feed_id=feed_id, occurrence_key=key,
+                             uid=uid, attendees=people or None, **e))
 
 
 async def add_feed(user_id: str, url: str, label: Optional[str] = None, now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -398,6 +481,8 @@ def events_between(user_id: str, local_start: date, local_end: date) -> List[Dic
             "end_local": local_end_dt.isoformat(),
             "time": None if r.all_day else local_start_dt.strftime("%H:%M"),
             "calendar": feeds.get(r.feed_id),
+            "key": r.occurrence_key,
+            "attendees": [a["name"] for a in (r.attendees or [])],
         })
     # All-day ones first within a day, then by time.
     out.sort(key=lambda e: (e["day"], not e["all_day"], e["start_local"], e["title"]))

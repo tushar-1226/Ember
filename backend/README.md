@@ -52,6 +52,36 @@ A sweep runs every 15 minutes. Expired facts are excluded from every read right 
 
 `python test_expiry.py` checks all of the above on SQLite.
 
+## Meeting briefs
+
+Ember can brief you before a meeting (`agent/meeting_brief.py`).
+
+**Finding the people.** Attendee names come from the calendar, along with names in the title ("Call with Rahul"). These are matched to the people Ember knows.
+- A full name or a unique first name counts as a match.
+- A first name that fits two people is shown with "?" and both candidates. Ember never guesses between them.
+
+Emails are never stored. Ember keeps a keyed hash of each one, and uses it to leave the user out of their own attendee list.
+
+**What the brief shows.** For each person Ember recognises:
+- their relation to you;
+- when they last came up;
+- recent facts about them, leaving out facts marked never-resurface;
+- open commitments and open decisions that name them;
+- a birthday in the next two weeks.
+
+It also shows your note from the last time the meeting happened, plus a two-sentence summary from the background model. The summary is cached until the facts change, and the brief still works if the model is unavailable.
+
+**When it is sent.** The reminders sweep sends the brief `brief_lead_minutes` before the meeting (0 turns it off). Afterwards it asks how the meeting went. Both happen only for meetings with someone Ember knows, and each is sent at most once per occurrence.
+
+**Your note.** Your answer is saved on the meeting and goes through the memory extractor.
+
+**Where else it appears.** Briefs are keyed by the event's stable `occurrence_key`, because calendar rows are rebuilt on every sync. They are also available:
+- through `GET /calendar/briefs/{key}`;
+- in chat, through the `meeting_brief` tool;
+- over MCP, through `get_meeting_brief`.
+
+`python test_meeting_brief.py` checks all of this.
+
 ## What Ember deletes on its own
 
 Very little. Here is what the hourly cleanup (`agent/cleanup.py`) does:

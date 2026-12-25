@@ -571,6 +571,16 @@ const HOURS = Array.from({ length: 24 }, (_, h) => ({
   label: new Date(2000, 0, 1, h).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }),
 }));
 
+// Must match backend/agent/meeting_brief.py LEAD_CHOICES.
+const BRIEF_LEADS = [
+  { value: "0", label: "Off" },
+  { value: "5", label: "5 min before" },
+  { value: "10", label: "10 min before" },
+  { value: "15", label: "15 min before" },
+  { value: "30", label: "30 min before" },
+  { value: "60", label: "1 hour before" },
+];
+
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map((d, i) => ({
   value: String(i),
   label: d,
@@ -695,6 +705,22 @@ function RemindersSection() {
                 onChange={(v) => save(v && !settings.enabled ? { review_enabled: true, enabled: true } : { review_enabled: v })}
               />
             </div>
+          </Row>
+          <Row
+            label="Meeting briefs"
+            hint="Before a meeting with someone Ember knows: who they are, what you promised them, and your note from last time. Needs a calendar."
+          >
+            <Select
+              value={String(settings.brief_lead_minutes)}
+              onChange={(v) => save(Number(v) && !settings.enabled ? { brief_lead_minutes: Number(v), enabled: true } : { brief_lead_minutes: Number(v) })}
+              options={BRIEF_LEADS}
+            />
+          </Row>
+          <Row label="After meetings" hint="Ask how it went, so the note is there next time. Only for meetings with someone Ember knows.">
+            <Toggle
+              checked={settings.followup_enabled && settings.enabled}
+              onChange={(v) => save(v && !settings.enabled ? { followup_enabled: true, enabled: true } : { followup_enabled: v })}
+            />
           </Row>
           <Row
             label="Time zone"

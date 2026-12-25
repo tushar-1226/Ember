@@ -26,6 +26,7 @@ from database import (
     SessionLocal,
     ApiKey,
     Decision,
+    MeetingBrief,
     WellbeingCheckin,
     ChatMessage,
     ChatSession,
@@ -112,7 +113,7 @@ def topic_matches(user_id: str, topic: str) -> Dict[str, List[Dict[str, Any]]]:
     """Everything stored for this user that mentions `topic`."""
     topic = " ".join((topic or "").split())
     if not topic:
-        return {"facts": [], "workflows": [], "commitments": []}
+        return {"facts": [], "workflows": [], "commitments": [], "notes": []}
     pat = _pattern(topic)
     with SessionLocal() as db:
         facts = [
@@ -130,7 +131,12 @@ def topic_matches(user_id: str, topic: str) -> Dict[str, List[Dict[str, Any]]]:
             for l in db.query(OpenLoop).filter(OpenLoop.user_id == user_id).all()
             if pat.search(l.description or "")
         ]
-    return {"facts": facts, "workflows": workflows, "commitments": commitments}
+        notes = [
+            {"id": b.id, "text": f"{b.title}: {b.note}"}
+            for b in db.query(MeetingBrief).filter(MeetingBrief.user_id == user_id, MeetingBrief.note.isnot(None)).all()
+            if pat.search(b.note or "")
+        ]
+    return {"facts": facts, "workflows": workflows, "commitments": commitments, "notes": notes}
 
 
 def forget_topic(user_id: str, topic: str) -> Dict[str, int]:
@@ -141,6 +147,7 @@ def forget_topic(user_id: str, topic: str) -> Dict[str, int]:
     fact_ids = [f["id"] for f in found["facts"]]
     workflow_ids = [w["id"] for w in found["workflows"]]
     loop_ids = [c["id"] for c in found["commitments"]]
+    note_ids = [n["id"] for n in found["notes"]]
     from agent.expiry import forget_facts
     with SessionLocal() as db:
         if workflow_ids:
@@ -156,8 +163,12 @@ def forget_topic(user_id: str, topic: str) -> Dict[str, int]:
             db.query(OpenLoop).filter(OpenLoop.user_id == user_id, OpenLoop.id.in_(loop_ids)).delete(
                 synchronize_session=False
             )
+        if note_ids:
+            db.query(MeetingBrief).filter(MeetingBrief.user_id == user_id, MeetingBrief.id.in_(note_ids)).update(
+                {MeetingBrief.note: None, MeetingBrief.noted_at: None}, synchronize_session=False
+            )
         db.commit()
-    return {"facts": len(fact_ids), "workflows": len(workflow_ids), "commitments": len(loop_ids)}
+    return {"facts": len(fact_ids), "workflows": len(workflow_ids), "commitments": len(loop_ids), "notes": len(note_ids)}
 
 
 def _host(url: str) -> str:
@@ -284,6 +295,9 @@ def summary(user_id: str) -> Dict[str, Any]:
             "checkins": db.query(WellbeingCheckin).filter(WellbeingCheckin.user_id == user_id).count(),
             "reviews": db.query(WeeklyReview).filter(WeeklyReview.user_id == user_id).count(),
             "calendars": db.query(CalendarFeed).filter(CalendarFeed.user_id == user_id).count(),
+            "meeting_notes": db.query(MeetingBrief).filter(
+                MeetingBrief.user_id == user_id, MeetingBrief.note.isnot(None)
+            ).count(),
             "chats": sessions.count(),
             "messages": db.query(ChatMessage).filter(ChatMessage.session_id.in_(sessions.subquery().select())).count(),
             "files": db.query(UploadedFile).filter(UploadedFile.user_id == user_id).count(),

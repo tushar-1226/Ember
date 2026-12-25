@@ -36,7 +36,7 @@ function Section({ title, intro, children }: { title: string; intro?: React.Reac
 }
 
 function total(m: TopicMatches) {
-  return m.facts.length + m.workflows.length + m.commitments.length;
+  return m.facts.length + m.workflows.length + m.commitments.length + (m.notes?.length ?? 0);
 }
 
 export default function PrivacyPage() {
@@ -132,7 +132,8 @@ export default function PrivacyPage() {
       setNotice(
         `Forgot ${r.facts} ${r.facts === 1 ? "memory" : "memories"}` +
           (r.workflows ? `, ${r.workflows} workflow${r.workflows === 1 ? "" : "s"}` : "") +
-          (r.commitments ? ` and ${r.commitments} commitment${r.commitments === 1 ? "" : "s"}` : "") +
+          (r.commitments ? `, ${r.commitments} commitment${r.commitments === 1 ? "" : "s"}` : "") +
+          (r.notes ? `, ${r.notes} meeting note${r.notes === 1 ? "" : "s"}` : "") +
           ` about "${pending.topic}".`
       );
       setPending(null);
@@ -283,7 +284,12 @@ export default function PrivacyPage() {
                   &ldquo;{pending.topic}&rdquo;. Forget them too?
                 </p>
                 <ul className="mt-3 max-h-48 space-y-1 overflow-y-auto text-[13px] text-muted" data-lenis-prevent>
-                  {[...pending.matches.facts, ...pending.matches.workflows, ...pending.matches.commitments].map((m) => (
+                  {[
+                    ...pending.matches.facts,
+                    ...pending.matches.workflows,
+                    ...pending.matches.commitments,
+                    ...(pending.matches.notes ?? []),
+                  ].map((m) => (
                     <li key={m.id} className="truncate">
                       {m.text}
                     </li>
@@ -335,6 +341,7 @@ export default function PrivacyPage() {
                 ["Check-ins", c.checkins, "/wellbeing"],
                 ["Weekly reviews", c.reviews, "/review"],
                 ["Calendars", c.calendars, "/settings#calendar"],
+                ["Meeting notes", c.meeting_notes ?? 0, "/today"],
                 ["Workflows", c.workflows, null],
                 ["Chats", c.chats, "/reflect"],
                 ["Messages", c.messages, null],
