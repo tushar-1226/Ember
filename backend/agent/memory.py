@@ -6,7 +6,7 @@ import requests
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timedelta
 
-from sqlalchemy import func
+from sqlalchemy import func, or_, and_
 from database import SessionLocal, SemanticFact, ProceduralWorkflow, MemoryEmbedding, DocumentChunk, redis_client, active_facts_clause, active_as_of_clause
 
 from embeddings import EMBED_MODEL, embed  # provider, model and dimension live there
@@ -245,7 +245,12 @@ def _excluded_fact_ids(db, user_id: str, as_of: Optional[datetime] = None):
     """
     q = db.query(SemanticFact.id).filter(SemanticFact.user_id == user_id)
     if as_of is None:
-        return q.filter(SemanticFact.status == "superseded").subquery().select()
+        # Not active_facts_clause: a fact with no status row is still
+        # retrievable, so exclude only what is superseded or past its expiry.
+        return q.filter(or_(
+            SemanticFact.status == "superseded",
+            and_(SemanticFact.expires_at.isnot(None), SemanticFact.expires_at <= datetime.utcnow()),
+        )).subquery().select()
     q = q.filter(~active_as_of_clause(as_of))
     later_workflows = db.query(ProceduralWorkflow.id).filter(
         ProceduralWorkflow.user_id == user_id,
@@ -325,15 +330,22 @@ class MemoryStore:
                     "session_id": f.session_id,
                     "entity_type": f.entity_type,
                     "learned_via": f.learned_via,
+                    "expires_at": f.expires_at.isoformat() if f.expires_at else None,
+                    "expiry_source": f.expiry_source,
+                    "no_resurface": bool(f.no_resurface),
                 }
                 for f in facts
             ]
 
     @staticmethod
-    def add_semantic(fact: str, category: str, entity: str, user_id: str, confidence: float = 1.0, session_id: Optional[str] = None, durability: Optional[str] = None, valid_until_hint: Optional[str] = None, entity_type: Optional[str] = None, learned_via: Optional[str] = None) -> Optional[str]:
+    def add_semantic(fact: str, category: str, entity: str, user_id: str, confidence: float = 1.0, session_id: Optional[str] = None, durability: Optional[str] = None, valid_until_hint: Optional[str] = None, entity_type: Optional[str] = None, learned_via: Optional[str] = None, expires_at: Optional[datetime] = None, expiry_source: Optional[str] = None) -> Optional[str]:
         """Store a semantic fact. Returns the new fact's id, or None when the
         fact was a duplicate and merely reinforced an existing row — callers use
-        that to tell "newly learned" from "heard again"."""
+        that to tell "newly learned" from "heard again".
+
+        `expires_at`/`expiry_source` come from a user asking to forget it later
+        (agent/expiry.py). Without them a new fact gets the user's retention
+        rule for its category, if there is one."""
         durability = normalize_durability(durability)
         valid_until_hint = (valid_until_hint or "").strip() or None
         if durability != "transient":
@@ -368,11 +380,20 @@ class MemoryStore:
                     existing.valid_until_hint = valid_until_hint
                 if entity_type and not existing.entity_type:
                     existing.entity_type = entity_type
+                # Asked again to forget it: the sooner date wins, since that is
+                # what the user wants gone by.
+                if expires_at and (existing.expires_at is None or expires_at < existing.expires_at):
+                    existing.expires_at = expires_at
+                    existing.expiry_source = expiry_source
                 db.commit()
                 return None
 
             fact_id = new_id()
             now = datetime.utcnow()
+            if not expires_at:
+                from agent.expiry import get_retention, policy_expiry
+                expires_at = policy_expiry(category, now, get_retention(db, user_id), now)
+                expiry_source = "policy" if expires_at else None
             new_fact = SemanticFact(
                 id=fact_id,
                 user_id=user_id,
@@ -389,6 +410,8 @@ class MemoryStore:
                 session_id=session_id,
                 created_at=now,
                 origin_session_id=session_id,
+                expires_at=expires_at,
+                expiry_source=expiry_source,
             )
             db.add(new_fact)
             db.commit()
@@ -715,6 +738,10 @@ class MemoryStore:
                     # The user made this change themselves — there's nothing to
                     # ask them to confirm, so it never enters the review queue.
                     revision_ack=True,
+                    # Same belief, reworded: it goes when the original would have.
+                    expires_at=fact.expires_at,
+                    expiry_source=fact.expiry_source,
+                    no_resurface=fact.no_resurface,
                 )
                 entity, category = fact.entity, fact.category
                 fact.status = "superseded"

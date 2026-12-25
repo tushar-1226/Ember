@@ -194,6 +194,8 @@ def _score_candidates(context: str, now: datetime, user_id: str) -> List[Dict[st
                 # "Remember when you said X?" about a belief the user has since
                 # corrected is the worst failure this feature has.
                 active_facts_clause(),
+                # The user asked Ember never to bring this one up by itself.
+                SemanticFact.no_resurface.isnot(True),
             )
             .all()
         )

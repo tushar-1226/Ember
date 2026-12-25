@@ -63,6 +63,10 @@ async def lifespan(app: FastAPI):
     from agent.reminders import reminders_background_task
     app.state.reminders_task = system_task(reminders_background_task())
 
+    # Memories the user asked Ember to forget by a date (agent/expiry.py)
+    from agent.expiry import expiry_background_task
+    app.state.expiry_task = system_task(expiry_background_task())
+
     # Find out which chat models are answering before anyone picks one.
     from agent.model_health import refresh_if_stale
     refresh_if_stale()
@@ -1171,7 +1175,10 @@ async def list_semantic_facts(
                 "strength": f.strength,
                 "last_accessed": f.last_accessed.isoformat() if f.last_accessed else None,
                 "timestamp": f.timestamp.isoformat() if f.timestamp else None,
-                "pinned": bool(f.pinned)
+                "pinned": bool(f.pinned),
+                "expires_at": f.expires_at.isoformat() if f.expires_at else None,
+                "expiry_source": f.expiry_source,
+                "no_resurface": bool(f.no_resurface),
             }
             for f in facts
         ]
@@ -1189,15 +1196,58 @@ async def clear_all_memory(user_id: str = Depends(get_current_user)):
 
 @app.delete("/memory/facts/{fact_id}")
 async def delete_semantic_fact(fact_id: str, user_id: str = Depends(get_current_user)):
-    """Delete a semantic memory explicitly (only if it belongs to this user)."""
-    from database import SemanticFact, MemoryEmbedding
+    """Delete a semantic memory explicitly (only if it belongs to this user),
+    with its embedding and anything summarised from it (agent/expiry.py)."""
+    from agent.expiry import forget_facts
     with SessionLocal() as db:
-        deleted = db.query(SemanticFact).filter(SemanticFact.id == fact_id, SemanticFact.user_id == user_id).delete()
-        if not deleted:
+        if not forget_facts(db, user_id, [fact_id]):
             raise HTTPException(status_code=404, detail="Memory not found.")
-        db.query(MemoryEmbedding).filter(MemoryEmbedding.memory_id == fact_id).delete()
         db.commit()
     return {"status": "success"}
+
+
+class ExpiryRequest(BaseModel):
+    # An ISO date or timestamp, or a span like "30 days"; null clears it.
+    expires_at: Optional[str] = None
+
+
+@app.put("/memory/facts/{fact_id}/expiry")
+async def set_fact_expiry(fact_id: str, payload: ExpiryRequest, user_id: str = Depends(get_current_user)):
+    """Forget this memory on a date, or clear its date. Only current memories."""
+    from agent.expiry import check_future, parse_expiry, set_expiry
+    when = None
+    if payload.expires_at:
+        when = parse_expiry(payload.expires_at[:60])
+        if when is None:
+            raise HTTPException(status_code=400, detail="expires_at must be a date, like 2027-03-31.")
+        problem = check_future(when)
+        if problem:
+            raise HTTPException(status_code=400, detail=problem)
+    result = set_expiry(user_id, fact_id, when, "user")
+    if not result:
+        raise HTTPException(status_code=404, detail="Memory not found.")
+    return result
+
+
+class ResurfaceRequest(BaseModel):
+    no_resurface: bool
+
+
+@app.put("/memory/facts/{fact_id}/resurface")
+async def set_fact_resurface(fact_id: str, payload: ResurfaceRequest, user_id: str = Depends(get_current_user)):
+    """Whether Ember may bring this memory up on its own."""
+    from agent.expiry import set_no_resurface
+    result = set_no_resurface(user_id, fact_id, payload.no_resurface)
+    if not result:
+        raise HTTPException(status_code=404, detail="Memory not found.")
+    return result
+
+
+@app.get("/memory/expiring")
+async def list_expiring(days: int = 30, user_id: str = Depends(get_current_user)):
+    """Current memories Ember will forget within `days`, soonest first."""
+    from agent.expiry import expiring
+    return expiring(user_id, max(1, min(days, 3650)))
 
 class PinRequest(BaseModel):
     pinned: bool
@@ -1212,6 +1262,10 @@ async def pin_semantic_fact(fact_id: str, payload: PinRequest, user_id: str = De
             raise HTTPException(status_code=404, detail="Memory not found.")
         fact.pinned = payload.pinned
         db.commit()
+    # Pinning means keep: a category retention rule stops applying, and
+    # resumes on unpin.
+    from agent.expiry import refresh_policy
+    refresh_policy(user_id, [fact_id])
     return {"status": "success", "pinned": payload.pinned}
 
 # ---- Time travel: what Ember believed on a past date ----
@@ -1668,13 +1722,26 @@ class PrivacySettingsUpdate(BaseModel):
     memory_paused: Optional[bool] = None
     blocked_topics: Optional[list[str]] = None
     wellbeing_in_reflection: Optional[bool] = None
+    # category -> days to keep memories in it (agent/expiry.py)
+    category_retention: Optional[dict[str, int]] = None
 
 
 @app.put("/privacy/settings")
 async def update_privacy_settings(payload: PrivacySettingsUpdate, user_id: str = Depends(get_current_user)):
-    """Pause learning, or set the topics Ember must never remember."""
+    """Pause learning, set the topics Ember must never remember, or how long
+    to keep memories in a category."""
     from agent.privacy import save_settings
-    return save_settings(user_id, payload.memory_paused, payload.blocked_topics, payload.wellbeing_in_reflection)
+    return save_settings(user_id, payload.memory_paused, payload.blocked_topics, payload.wellbeing_in_reflection,
+                         payload.category_retention)
+
+
+@app.get("/privacy/retention-preview")
+async def privacy_retention_preview(category: str, days: int, user_id: str = Depends(get_current_user)):
+    """What a retention rule would cover before it is saved."""
+    from agent.expiry import MAX_RETENTION_DAYS, retention_preview
+    if not category.strip() or not 1 <= days <= MAX_RETENTION_DAYS:
+        raise HTTPException(status_code=400, detail=f"category is required and days must be 1-{MAX_RETENTION_DAYS}.")
+    return retention_preview(user_id, category[:60], days)
 
 
 @app.get("/privacy/topic")

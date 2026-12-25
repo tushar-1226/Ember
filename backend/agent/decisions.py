@@ -182,12 +182,8 @@ def delete(user_id: str, decision_id: str) -> bool:
             return False
         ids = list(d.memory_fact_ids or [])
         if ids:
-            db.query(MemoryEmbedding).filter(
-                MemoryEmbedding.user_id == user_id, MemoryEmbedding.memory_id.in_(ids)
-            ).delete(synchronize_session=False)
-            db.query(SemanticFact).filter(SemanticFact.user_id == user_id, SemanticFact.id.in_(ids)).delete(
-                synchronize_session=False
-            )
+            from agent.expiry import forget_facts
+            forget_facts(db, user_id, ids)
         db.delete(d)
         db.commit()
         return True

@@ -13,14 +13,26 @@ import {
   getFadingMemories,
   getRevisions,
   learnedViaApp,
+  setMemoryExpiry,
+  setMemoryResurface,
   type SemanticMemory,
   type MemoryStats,
   type WeeklyReflection,
   type Durability,
 } from "@/lib/api";
-import { DURABILITY_HELP, DURABILITY_LABEL, shortDate, validityOf } from "@/lib/memory-format";
+import {
+  DURABILITY_HELP,
+  DURABILITY_LABEL,
+  EXPIRY_PRESETS,
+  EXPIRY_SOURCE_LABEL,
+  daysUntil,
+  expiryLabel,
+  presetDate,
+  shortDate,
+  validityOf,
+} from "@/lib/memory-format";
 
-type Filter = "all" | "pinned" | Durability | "ended";
+type Filter = "all" | "pinned" | Durability | "ended" | "expiring";
 type Sort = "strongest" | "newest" | "oldest";
 
 const FILTERS: { key: Filter; label: string }[] = [
@@ -30,7 +42,123 @@ const FILTERS: { key: Filter; label: string }[] = [
   { key: "slow", label: "Changes slowly" },
   { key: "transient", label: "Temporary" },
   { key: "ended", label: "Ended" },
+  { key: "expiring", label: "Will be forgotten" },
 ];
+
+/** Shown as "will be forgotten soon" on the page; matches the backend's default. */
+const EXPIRING_SOON_DAYS = 30;
+
+/** yyyy-mm-dd for a date input, in local time. */
+function dateInputValue(d: Date) {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function ExpiryPanel({
+  m,
+  onChanged,
+}: {
+  m: SemanticMemory;
+  onChanged: (next: SemanticMemory) => void;
+}) {
+  const tomorrow = presetDate({ days: 1 });
+  const [date, setDate] = useState(dateInputValue(presetDate({ months: 1 })));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function apply(when: Date | null) {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await setMemoryExpiry(m.id, when ? when.toISOString() : null);
+      onChanged({ ...m, expires_at: r.expires_at, expiry_source: r.expiry_source });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't save that. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleQuiet() {
+    // Flip at once and undo on failure, so the checkbox answers the click.
+    const next = !m.no_resurface;
+    onChanged({ ...m, no_resurface: next });
+    setError(null);
+    try {
+      await setMemoryResurface(m.id, next);
+    } catch {
+      onChanged({ ...m, no_resurface: !next });
+      setError("Couldn't save that. Try again.");
+    }
+  }
+
+  const opt =
+    "rounded-full border border-border-soft px-3 py-1 text-[12px] text-muted transition-colors hover:border-border hover:text-foreground disabled:opacity-40";
+
+  return (
+    <div className="mt-4 rounded-xl border border-border-soft bg-void p-4">
+      <p className="text-[13px] text-foreground">Forget this on a date</p>
+      <p className="mt-1 text-[12px] leading-relaxed text-muted">
+        On that day Ember deletes it for good, with its older versions and anything summarised from it. The chat it came
+        from is kept.
+      </p>
+      <div className="mt-3 flex flex-wrap items-center gap-1.5">
+        {EXPIRY_PRESETS.map((p) => (
+          <button key={p.label} type="button" disabled={busy} onClick={() => apply(presetDate(p))} className={opt}>
+            {p.label}
+          </button>
+        ))}
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <input
+          type="date"
+          value={date}
+          min={dateInputValue(tomorrow)}
+          onChange={(e) => setDate(e.target.value)}
+          aria-label="Forget on date"
+          className="rounded-lg border border-border-soft bg-surface px-2 py-1 text-[12px] text-foreground focus:outline-none focus:ring-1 focus:ring-foreground/30"
+        />
+        <button
+          type="button"
+          disabled={busy || !date}
+          // Local midnight at the start of the chosen day.
+          onClick={() => apply(new Date(`${date}T00:00:00`))}
+          className={opt}
+        >
+          set date
+        </button>
+        {m.expires_at && (
+          <button type="button" disabled={busy} onClick={() => apply(null)} className={opt}>
+            keep it
+          </button>
+        )}
+      </div>
+      {m.expires_at && m.expiry_source && (
+        <p className="mt-2 text-[12px] text-faint">{EXPIRY_SOURCE_LABEL[m.expiry_source]}</p>
+      )}
+      <label className="mt-4 flex cursor-pointer items-start gap-2 border-t border-border-soft pt-3 text-[13px] text-foreground">
+        <input
+          type="checkbox"
+          checked={!!m.no_resurface}
+          disabled={busy}
+          onChange={toggleQuiet}
+          className="mt-0.5 accent-foreground"
+        />
+        <span>
+          Never bring this up on its own
+          <span className="block text-[12px] text-muted">
+            Ember still uses it when you ask, but won&apos;t mention it in reminders or the daily brief.
+          </span>
+        </span>
+      </label>
+      {error && (
+        <p role="alert" className="mt-2 text-[12px] text-foreground">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
 
 function time(ts: string | null) {
   const t = ts ? new Date(ts).getTime() : NaN;
@@ -62,7 +190,9 @@ function FactCard({
   const [text, setText] = useState(m.fact);
   const [busy, setBusy] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const [showExpiry, setShowExpiry] = useState(false);
   const validity = validityOf(m);
+  const forgets = expiryLabel(m.expires_at);
 
   async function save() {
     const t = text.trim();
@@ -169,8 +299,25 @@ function FactCard({
             ended {shortDate(validity.date)}
           </span>
         )}
+        {forgets && (
+          <span
+            title={m.expiry_source ? EXPIRY_SOURCE_LABEL[m.expiry_source] : undefined}
+            className="rounded-full border border-border px-2 py-0.5 font-mono text-[10px] tracking-wide text-foreground"
+          >
+            {forgets}
+          </span>
+        )}
+        {m.no_resurface && (
+          <span
+            title="Ember won't bring this up on its own."
+            className="rounded-full border border-border-soft px-2 py-0.5 font-mono text-[10px] tracking-wide text-muted"
+          >
+            kept quiet
+          </span>
+        )}
       </div>
 
+      {showExpiry && <ExpiryPanel m={m} onChanged={(next) => onChanged(m.id, next)} />}
       {showHistory && <FactHistory factId={m.id} />}
 
       <div className="mt-auto pt-4">
@@ -198,6 +345,14 @@ function FactCard({
           </button>
           <button type="button" disabled={busy} onClick={togglePin} className={action}>
             {m.pinned ? "unpin" : "pin"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowExpiry((v) => !v)}
+            aria-expanded={showExpiry}
+            className={action}
+          >
+            {showExpiry ? "done" : "expire"}
           </button>
           <button type="button" disabled={busy} onClick={forget} className={`${action} ml-auto`}>
             forget
@@ -263,10 +418,13 @@ export default function FactsPage() {
       if (category && m.category !== category) return false;
       if (filter === "pinned") return m.pinned;
       if (filter === "ended") return validityOf(m, now).state === "ended";
+      if (filter === "expiring") return !!m.expires_at;
       if (filter !== "all") return m.durability === filter;
       return true;
     });
     return list.sort((a, b) => {
+      // Soonest to go first, whatever the sort, when looking at what goes.
+      if (filter === "expiring") return time(a.expires_at ?? null) - time(b.expires_at ?? null);
       if (sort === "newest") return time(b.timestamp) - time(a.timestamp);
       if (sort === "oldest") return time(a.timestamp) - time(b.timestamp);
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
@@ -281,6 +439,15 @@ export default function FactsPage() {
   function removeMemory(id: string) {
     setMemories((prev) => prev && prev.filter((m) => m.id !== id));
   }
+
+  const expiringSoon = useMemo(
+    () =>
+      (memories ?? []).filter((m) => {
+        const d = daysUntil(m.expires_at);
+        return d !== null && d <= EXPIRING_SOON_DAYS;
+      }).length,
+    [memories]
+  );
 
   const chip = "rounded-full border px-3 py-1 text-[12px] transition-colors";
 
@@ -301,7 +468,7 @@ export default function FactsPage() {
         </div>
       )}
 
-      {(pendingChanges > 0 || fadingCount > 0) && (
+      {(pendingChanges > 0 || fadingCount > 0 || expiringSoon > 0) && (
         <div className="mt-5 grid gap-3 sm:grid-cols-2">
           {pendingChanges > 0 && (
             <Link
@@ -325,6 +492,20 @@ export default function FactsPage() {
               </p>
               <p className="mt-1 text-[13px] text-muted">Keep the ones that still matter.</p>
             </Link>
+          )}
+          {expiringSoon > 0 && (
+            <button
+              type="button"
+              onClick={() => setFilter("expiring")}
+              className="rounded-2xl border border-border-soft bg-surface px-5 py-4 text-left transition-colors hover:bg-raised"
+            >
+              <p className="text-[14px] text-foreground">
+                {expiringSoon === 1
+                  ? "1 memory will be forgotten soon"
+                  : `${expiringSoon} memories will be forgotten soon`}
+              </p>
+              <p className="mt-1 text-[13px] text-muted">In the next {EXPIRING_SOON_DAYS} days. Keep any you still want.</p>
+            </button>
           )}
         </div>
       )}

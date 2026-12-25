@@ -100,7 +100,7 @@ def build_brief(user_id: str, now: Optional[datetime] = None, tz_offset_minutes:
         facts = db.query(SemanticFact).filter(SemanticFact.user_id == user_id, active_facts_clause()).all()
         ending_soon, ended_recently = [], []
         for f in facts:
-            if f.durability != "transient":
+            if f.durability != "transient" or f.no_resurface:
                 continue
             end = _window_end(f)
             if not end:

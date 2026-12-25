@@ -9,6 +9,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { AppPage } from "@/components/app-page";
+import { RetentionRules } from "@/components/retention-rules";
 import {
   clearAllMemory,
   deleteMemoryFact,
@@ -46,6 +47,7 @@ export default function PrivacyPage() {
   const [pending, setPending] = useState<{ topic: string; matches: TopicMatches } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [recent, setRecent] = useState<SemanticMemory[] | null>(null);
+  const [categories, setCategories] = useState<string[]>([]);
   const [exporting, setExporting] = useState(false);
 
   function load() {
@@ -57,13 +59,14 @@ export default function PrivacyPage() {
   useEffect(() => {
     load();
     getSemanticMemories()
-      .then((m) =>
+      .then((m) => {
         setRecent(
           [...m]
             .sort((a, b) => new Date(b.timestamp ?? 0).getTime() - new Date(a.timestamp ?? 0).getTime())
             .slice(0, 8)
-        )
-      )
+        );
+        setCategories(Array.from(new Set(m.map((x) => (x.category || "").trim().toLowerCase()).filter(Boolean))).sort());
+      })
       .catch(() => setRecent([]));
   }, []);
 
@@ -83,6 +86,12 @@ export default function PrivacyPage() {
   async function saveTopics(topics: string[]) {
     if (!data) return;
     const settings = await savePrivacySettings({ blocked_topics: topics });
+    setData({ ...data, settings });
+  }
+
+  async function saveRetention(rules: Record<string, number>) {
+    if (!data) return;
+    const settings = await savePrivacySettings({ category_retention: rules });
     setData({ ...data, settings });
   }
 
@@ -299,6 +308,17 @@ export default function PrivacyPage() {
                 </div>
               </div>
             )}
+          </Section>
+
+          <Section
+            title="Keep for a while"
+            intro="Some memories should only last so long. Choose a category and how long to keep it; Ember then forgets each memory in it that long after learning it. To date a single memory, use expire on the Memory page."
+          >
+            <RetentionRules
+              rules={data.settings.category_retention ?? {}}
+              categories={categories}
+              onSave={saveRetention}
+            />
           </Section>
 
           <Section

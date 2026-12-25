@@ -3,6 +3,7 @@ from typing import List
 from pydantic import BaseModel, Field
 from langchain_core.messages import SystemMessage, HumanMessage
 from agent.memory import MemoryStore, DURABILITY_RUBRIC, VALIDITY_RUBRIC
+from agent.expiry import FORGET_RUBRIC, resolve_forget_after
 
 class SemanticExtraction(BaseModel):
     fact: str = Field(description="The extracted fact or user preference.")
@@ -11,6 +12,7 @@ class SemanticExtraction(BaseModel):
     entity_type: str = Field(description="'user', 'person' or 'other'.", default="")
     durability: str = Field(description="How long the fact stays true: 'stable', 'slow' or 'transient'.", default="")
     valid_until_hint: str = Field(description="For a transient fact, the user's words for when it stops being true.", default="")
+    forget_after_hint: str = Field(description="The user's words for when Ember should forget this fact, only if they asked.", default="")
 
 class ProceduralExtraction(BaseModel):
     name: str = Field(description="Name of the workflow or process.")
@@ -93,9 +95,9 @@ async def extract_memories_background(message: str, user_id: str, thread_id: str
                 "anything a third party is doing. When unsure, leave it out — a missed commitment costs "
                 "nothing, an invented one is an unwanted reminder. "
                 "For due_hint, copy the user's own timing words ('Friday', 'this week', 'tomorrow'); use \"\" if they gave none. "
-                "For each semantic fact, " + DURABILITY_RUBRIC + " " + VALIDITY_RUBRIC + " " + ENTITY_RUBRIC + privacy_rule + " "
+                "For each semantic fact, " + DURABILITY_RUBRIC + " " + VALIDITY_RUBRIC + " " + FORGET_RUBRIC + " " + ENTITY_RUBRIC + privacy_rule + " "
                 "Output ONLY a valid JSON object matching this schema exactly (do not wrap in markdown): "
-                '{"semantic_facts": [{"fact": "str", "category": "str", "entity": "str", "entity_type": "user|person|other", "durability": "stable|slow|transient", "valid_until_hint": "str"}], "procedural_workflows": [{"name": "str", "description": "str", "steps": ["str"]}], "commitments": [{"description": "str", "due_hint": "str"}], "user_profile": {"preferred_language": "str", "asking_tone": "str", "user_style": "str"}}'
+                '{"semantic_facts": [{"fact": "str", "category": "str", "entity": "str", "entity_type": "user|person|other", "durability": "stable|slow|transient", "valid_until_hint": "str", "forget_after_hint": "str"}], "procedural_workflows": [{"name": "str", "description": "str", "steps": ["str"]}], "commitments": [{"description": "str", "due_hint": "str"}], "user_profile": {"preferred_language": "str", "asking_tone": "str", "user_style": "str"}}'
             )
         )
         
@@ -127,13 +129,18 @@ async def extract_memories_background(message: str, user_id: str, thread_id: str
         
         newly_learned = []
         for fact in result.semantic_facts:
+            # "Forget this in a month": only trusted when the message itself
+            # asks to forget, since the deletion can't be undone (agent/expiry.py).
+            forget_at = resolve_forget_after(fact.forget_after_hint, message)
             fact_id = MemoryStore.add_semantic(
                 fact.fact, fact.category, fact.entity, user_id=user_id, session_id=thread_id,
                 durability=fact.durability, valid_until_hint=fact.valid_until_hint,
                 entity_type=fact.entity_type.lower() if fact.entity_type.lower() in ENTITY_TYPES else None,
                 learned_via=learned_via,
+                expires_at=forget_at, expiry_source=("mcp" if learned_via else "chat") if forget_at else None,
             )
-            stored["facts"].append({"id": fact_id, "fact": fact.fact, "entity": fact.entity, "new": bool(fact_id)})
+            stored["facts"].append({"id": fact_id, "fact": fact.fact, "entity": fact.entity, "new": bool(fact_id),
+                                    "expires_at": forget_at.isoformat() if forget_at else None})
             # None means it was a duplicate we just reinforced — a fact can't
             # contradict itself, so there is nothing to review.
             if fact_id:

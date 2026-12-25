@@ -123,6 +123,18 @@ class SemanticFact(Base):
     # Set when the fact came from outside Ember's own chat, e.g. "mcp:Cursor"
     # for one an AI tool stored through the MCP server. Origin, so write-once.
     learned_via = Column(String, nullable=True)
+    # --- Expiry (agent/expiry.py) ----------------------------------------
+    # Unlike valid_until, which only marks a fact as no longer true, expiry
+    # deletes it: at expires_at the hourly sweep removes the fact, the older
+    # versions it replaced, their embeddings and anything summarised from
+    # them. expiry_source says who set it: user, chat, mcp or policy (the
+    # user's per-category retention), so a policy change only touches the
+    # dates the policy set.
+    expires_at = Column(DateTime, nullable=True, index=True)
+    expiry_source = Column(String, nullable=True)
+    # "Never bring this up on your own": skipped by resurfacing and the daily
+    # brief, still used when the user asks about it.
+    no_resurface = Column(Boolean, default=False)
 
 class ProceduralWorkflow(Base):
     __tablename__ = "procedural_workflows"
@@ -161,6 +173,10 @@ class PrivacySettings(Base):
     # Whether wellbeing check-ins may go into the weekly reflection (the only
     # place a model ever sees them).
     wellbeing_in_reflection = Column(Boolean, default=True)
+    # Per-category retention, a JSON object of category -> days, e.g.
+    # {"health": 90}: facts in that category expire that long after they were
+    # learned (agent/expiry.py apply_retention).
+    category_retention = Column(Text, default="{}")
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
@@ -569,8 +585,14 @@ def active_facts_clause():
     retrieval, resurfacing, or reflection — asserting a belief the user has
     already corrected is worse than having no memory of it at all. NULL counts
     as active so rows written before this column existed still work.
+
+    A fact past its expiry is not active either: the sweep (agent/expiry.py)
+    deletes it within minutes, and nothing may use it in between.
     """
-    return _or(SemanticFact.status.is_(None), SemanticFact.status == "active")
+    return _and(
+        _or(SemanticFact.status.is_(None), SemanticFact.status == "active"),
+        _or(SemanticFact.expires_at.is_(None), SemanticFact.expires_at > datetime.utcnow()),
+    )
 
 
 # Initialize Redis client
@@ -653,6 +675,11 @@ def _add_new_columns():
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS entity_type VARCHAR"))
         conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS learned_via VARCHAR"))
         conn.execute(text("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS scope VARCHAR"))
+        conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP"))
+        conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS expiry_source VARCHAR"))
+        conn.execute(text("ALTER TABLE semantic_facts ADD COLUMN IF NOT EXISTS no_resurface BOOLEAN DEFAULT FALSE"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_semantic_facts_expires_at ON semantic_facts (expires_at)"))
+        conn.execute(text("ALTER TABLE privacy_settings ADD COLUMN IF NOT EXISTS category_retention TEXT DEFAULT '{}'"))
         conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub VARCHAR"))
         conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_semantic_facts_entity_type ON semantic_facts (entity_type)"))

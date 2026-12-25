@@ -188,7 +188,17 @@ export type SemanticMemory = {
   session_id?: string | null;
   /** "mcp:Cursor" when an AI tool stored it over MCP rather than in chat. */
   learned_via?: string | null;
+  /** When Ember deletes this memory (ISO), if it has a date. */
+  expires_at?: string | null;
+  /** Who set the date. "user" with no date means the user chose to keep it. */
+  expiry_source?: ExpirySource | null;
+  /** Ember never brings this up on its own. */
+  no_resurface?: boolean;
 };
+
+export type ExpirySource = "user" | "chat" | "mcp" | "policy";
+
+export type ExpiryState = { id: string; expires_at: string | null; expiry_source: ExpirySource | null; no_resurface: boolean };
 
 export type EpisodicMemory = {
   id: string;
@@ -392,6 +402,18 @@ export const pinMemory = (id: string, pinned: boolean) =>
   postJSON<{ status: string; pinned: boolean }>(`/memory/facts/${id}/pin`, { pinned });
 
 // ---------------------------------------------------------------------------
+// Memory expiry  (task: forget this on a date)
+// ---------------------------------------------------------------------------
+
+/** Forget a memory on a date (ISO), or pass null to keep it. */
+export const setMemoryExpiry = (id: string, expiresAt: string | null) =>
+  sendJSON<ExpiryState>(`/memory/facts/${id}/expiry`, "PUT", { expires_at: expiresAt });
+
+/** Whether Ember may bring a memory up on its own. */
+export const setMemoryResurface = (id: string, noResurface: boolean) =>
+  sendJSON<ExpiryState>(`/memory/facts/${id}/resurface`, "PUT", { no_resurface: noResurface });
+
+// ---------------------------------------------------------------------------
 // Proactive resurfacing  (task: the "I remembered this…" moment)
 // ---------------------------------------------------------------------------
 export type Resurfacing = {
@@ -564,7 +586,20 @@ async function sendJSON<T>(path: string, method: "PUT" | "PATCH" | "POST" | "DEL
 // ---------------------------------------------------------------------------
 // Privacy Center  (task: what Ember keeps, where it goes, what it must not learn)
 // ---------------------------------------------------------------------------
-export type PrivacySettings = { memory_paused: boolean; blocked_topics: string[]; wellbeing_in_reflection: boolean };
+export type PrivacySettings = {
+  memory_paused: boolean;
+  blocked_topics: string[];
+  wellbeing_in_reflection: boolean;
+  /** category -> days to keep memories in it */
+  category_retention: Record<string, number>;
+};
+
+export type RetentionPreview = { covered: number; overdue: number; grace_hours: number };
+
+export const getRetentionPreview = (category: string, days: number) =>
+  getJSON<RetentionPreview>(
+    `/privacy/retention-preview?category=${encodeURIComponent(category)}&days=${days}`
+  );
 
 export type PrivacySummary = {
   counts: {

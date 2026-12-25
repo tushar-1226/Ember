@@ -32,6 +32,26 @@ At startup `init_db` creates the role when the login role is allowed to, and set
 
 New row ids are UUIDv7 (`ids.py`). Ids made earlier keep their old format.
 
+## Memory expiry
+
+A memory can be given a date on which Ember forgets it (`agent/expiry.py`). On that date it is deleted for good, along with:
+- the older versions it replaced;
+- its embedding;
+- resurfacing nudges about it;
+- weekly reflections that could have summarised it.
+
+The chat it came from is kept. There are four ways a date gets set:
+- by the user on the Memory page;
+- in chat ("forget this in a month"), but only when the message itself asks to forget;
+- by an AI tool through the MCP `remember` tool's `expires` argument, on what that call stored;
+- by a per-category rule in Privacy (`category_retention`). A rule skips pinned memories and dates the user set or cleared. Memories already past a new rule's limit get 24 hours before they go.
+
+A sweep runs every 15 minutes. Expired facts are excluded from every read right away, so nothing uses them while they wait for it.
+
+`no_resurface` keeps a memory out of resurfacing and the daily brief. Ember still uses it in answers.
+
+`python test_expiry.py` checks all of the above on SQLite.
+
 ## Project Structure
 - `agent/`: Contains the LangGraph implementation, including the supervisor architecture and memory lifecycle scripts (decay/resurfacing).
 - `database.py`: PostgreSQL and Redis connection setup and schema models.

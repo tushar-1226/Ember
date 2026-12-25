@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime, timedelta
+from sqlalchemy import and_, exists, or_
 from database import (
     SessionLocal, 
     ChatSession, 
@@ -55,10 +56,21 @@ async def cleanup_background_task():
                 # Delete old procedural workflows (keep for now as TTL)
                 workflows_deleted = db.query(ProceduralWorkflow).filter(ProceduralWorkflow.timestamp < cutoff).delete()
                 
-                # Delete embeddings that no longer have a parent
-                # Clean up orphaned embeddings will happen implicitly or we can just leave it as is.
-                # Actually let's just delete embeddings older than cutoff if they are not semantic/procedural.
-                embeddings_deleted = db.query(MemoryEmbedding).filter(MemoryEmbedding.created_at < cutoff).delete()
+                # Delete embeddings whose fact or workflow is gone (pruned by
+                # decay above, or by the workflow TTL). Only orphans: an
+                # embedding is the only way a memory is found by search, so
+                # deleting live ones by age made every memory older than a
+                # week unsearchable.
+                db.flush()
+                embeddings_deleted = db.query(MemoryEmbedding).filter(
+                    MemoryEmbedding.created_at < cutoff,
+                    or_(
+                        and_(MemoryEmbedding.memory_type == "semantic",
+                             ~exists().where(SemanticFact.id == MemoryEmbedding.memory_id)),
+                        and_(MemoryEmbedding.memory_type == "procedural",
+                             ~exists().where(ProceduralWorkflow.id == MemoryEmbedding.memory_id)),
+                    ),
+                ).delete(synchronize_session=False)
                 
                 # Delete old resurfacings
                 resurfacings_deleted = db.query(Resurfacing).filter(Resurfacing.created_at < cutoff).delete()

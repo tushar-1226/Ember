@@ -1,6 +1,6 @@
 /** Display helpers shared by the memory screens. */
 
-import type { Durability, SemanticMemory } from "@/lib/api";
+import type { Durability, ExpirySource, SemanticMemory } from "@/lib/api";
 
 export function shortDate(ts: string | null | undefined): string {
   if (!ts) return "undated";
@@ -43,4 +43,51 @@ export function validityOf(m: Pick<SemanticMemory, "durability" | "valid_until" 
   if (!end || Number.isNaN(end.getTime())) return { state: "none" };
   const iso = end.toISOString();
   return end.getTime() >= now.getTime() ? { state: "until", date: iso } : { state: "ended", date: iso };
+}
+
+// --- Expiry -----------------------------------------------------------------
+
+/** The backend sends UTC without a zone; read it as UTC, not local time. */
+export function parseUtc(ts: string | null | undefined): Date | null {
+  if (!ts) return null;
+  const d = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(ts) ? ts : `${ts}Z`);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+export const EXPIRY_SOURCE_LABEL: Record<ExpirySource, string> = {
+  user: "You set this date.",
+  chat: "You asked for this in chat.",
+  mcp: "An AI tool set this date when it saved the memory.",
+  policy: "Set by your rule for this category in Privacy.",
+};
+
+export const EXPIRY_PRESETS: { label: string; days?: number; months?: number }[] = [
+  { label: "1 week", days: 7 },
+  { label: "1 month", months: 1 },
+  { label: "3 months", months: 3 },
+];
+
+export function presetDate(p: { days?: number; months?: number }, from = new Date()): Date {
+  const d = new Date(from);
+  if (p.days) d.setDate(d.getDate() + p.days);
+  if (p.months) d.setMonth(d.getMonth() + p.months);
+  return d;
+}
+
+/** "forgets today", "forgets tomorrow", "forgets in 5 days", "forgets Mar 3". */
+export function expiryLabel(ts: string | null | undefined, now = new Date()): string | null {
+  const d = parseUtc(ts);
+  if (!d) return null;
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((day(d) - day(now)) / 86_400_000);
+  if (days <= 0) return "forgets today";
+  if (days === 1) return "forgets tomorrow";
+  if (days < 14) return `forgets in ${days} days`;
+  return `forgets ${shortDate(d.toISOString())}`;
+}
+
+/** Days until a date, from now (negative once past). */
+export function daysUntil(ts: string | null | undefined, now = new Date()): number | null {
+  const d = parseUtc(ts);
+  return d ? (d.getTime() - now.getTime()) / 86_400_000 : null;
 }

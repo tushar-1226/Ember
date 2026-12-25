@@ -233,6 +233,18 @@ async def _remember(caller: Caller, args: dict) -> dict:
     from agent import ratelimit
     from agent.extractor import extract_memories_background
     text = _text(args, "text", MAX_REMEMBER_CHARS)
+    expires_at = None
+    if args.get("expires") not in (None, ""):
+        from agent.expiry import check_future, parse_expiry
+        raw = args["expires"]
+        if not isinstance(raw, str) or len(raw) > 60:
+            raise ToolError("expires must be a short string, like '2027-03-31' or '30 days'.")
+        expires_at = parse_expiry(raw)
+        if expires_at is None:
+            raise ToolError("Couldn't read expires. Use a date like '2027-03-31' or a span like '30 days'.")
+        problem = check_future(expires_at)
+        if problem:
+            raise ToolError(problem)
     if ratelimit.hit(f"mcp:remember:{caller.user_id}", 3600) > REMEMBERS_PER_HOUR:
         raise ToolError("Too many memories stored in the last hour. Try again later.")
 
@@ -255,8 +267,19 @@ async def _remember(caller: Caller, args: dict) -> dict:
         raise ToolError("The user has paused memory in Ember's privacy settings, so nothing was stored.")
 
     facts = stored["facts"]
+    if expires_at:
+        # Only what this call newly stored: a fact the user already had is
+        # theirs, and a tool's expiry shouldn't put it on a clock.
+        from agent.expiry import set_expiry
+        for f in facts:
+            if f["new"] and set_expiry(caller.user_id, f["id"], expires_at, "mcp"):
+                f["expires_at"] = expires_at.isoformat()
     out = {
-        "stored": [{"id": f["id"], "fact": f["fact"], "about": f["entity"]} for f in facts if f["new"]],
+        "stored": [
+            {"id": f["id"], "fact": f["fact"], "about": f["entity"],
+             **({"expires_at": f["expires_at"]} if f.get("expires_at") else {})}
+            for f in facts if f["new"]
+        ],
         "already_known": [{"fact": f["fact"], "about": f["entity"]} for f in facts if not f["new"]],
         "commitments": [c for c in stored["commitments"] if c["id"]],
         "procedures": stored["workflows"],
@@ -281,7 +304,8 @@ def _correct_memory(caller: Caller, args: dict) -> dict:
 
 
 def _forget_memory(caller: Caller, args: dict) -> dict:
-    from database import SessionLocal, SemanticFact, MemoryEmbedding
+    from database import SessionLocal, SemanticFact
+    from agent.expiry import forget_facts
     memory_id = _text(args, "memory_id", 80)
     with SessionLocal() as db:
         fact = (
@@ -292,10 +316,7 @@ def _forget_memory(caller: Caller, args: dict) -> dict:
         if fact is None:
             raise ToolError("No memory has that id.")
         content = fact.fact
-        db.delete(fact)
-        db.query(MemoryEmbedding).filter(
-            MemoryEmbedding.memory_id == memory_id, MemoryEmbedding.user_id == caller.user_id
-        ).delete(synchronize_session=False)
+        forget_facts(db, caller.user_id, [memory_id])
         db.commit()
     return {"forgotten": memory_id, "content": content}
 
@@ -396,7 +417,14 @@ TOOLS: List[Dict[str, Any]] = [
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"text": {"type": "string", "description": "What to remember, in plain words.", "maxLength": MAX_REMEMBER_CHARS}},
+            "properties": {
+                "text": {"type": "string", "description": "What to remember, in plain words.", "maxLength": MAX_REMEMBER_CHARS},
+                "expires": {
+                    "type": "string", "maxLength": 60,
+                    "description": ("Only if the user asked for it: when Ember should forget what this stores, as a "
+                                    "date ('2027-03-31') or a span ('30 days', '3 months'). Ember then deletes it."),
+                },
+            },
             "required": ["text"],
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},

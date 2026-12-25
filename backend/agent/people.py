@@ -235,12 +235,8 @@ def forget(user_id: str, key: str) -> int:
             if key_of(f.entity) == key
         ]
         if ids:
-            db.query(MemoryEmbedding).filter(
-                MemoryEmbedding.user_id == user_id, MemoryEmbedding.memory_id.in_(ids)
-            ).delete(synchronize_session=False)
-            db.query(SemanticFact).filter(SemanticFact.user_id == user_id, SemanticFact.id.in_(ids)).delete(
-                synchronize_session=False
-            )
+            from agent.expiry import forget_facts
+            forget_facts(db, user_id, ids)
             db.commit()
         return len(ids)
 

@@ -57,19 +57,25 @@ def get_settings(user_id: str) -> Dict[str, Any]:
     with SessionLocal() as db:
         row = db.query(PrivacySettings).filter(PrivacySettings.user_id == user_id).first()
         if not row:
-            return {"memory_paused": False, "blocked_topics": [], "wellbeing_in_reflection": True}
+            return {"memory_paused": False, "blocked_topics": [], "wellbeing_in_reflection": True,
+                    "category_retention": {}}
         try:
             topics = json.loads(row.blocked_topics or "[]")
         except ValueError:
             topics = []
+        from agent.expiry import get_retention
         return {
             "memory_paused": bool(row.memory_paused),
             "blocked_topics": clean_topics(topics),
             "wellbeing_in_reflection": row.wellbeing_in_reflection is not False,
+            "category_retention": get_retention(db, user_id),
         }
 
 
-def save_settings(user_id: str, memory_paused=None, blocked_topics=None, wellbeing_in_reflection=None) -> Dict[str, Any]:
+def save_settings(user_id: str, memory_paused=None, blocked_topics=None, wellbeing_in_reflection=None,
+                  category_retention=None) -> Dict[str, Any]:
+    """Save whichever settings are given. A change to category_retention is
+    applied to existing memories at once (agent/expiry.py refresh_policy)."""
     with SessionLocal() as db:
         row = db.query(PrivacySettings).filter(PrivacySettings.user_id == user_id).first()
         if not row:
@@ -81,7 +87,13 @@ def save_settings(user_id: str, memory_paused=None, blocked_topics=None, wellbei
             row.blocked_topics = json.dumps(clean_topics(blocked_topics))
         if wellbeing_in_reflection is not None:
             row.wellbeing_in_reflection = bool(wellbeing_in_reflection)
+        if category_retention is not None:
+            from agent.expiry import clean_retention
+            row.category_retention = json.dumps(clean_retention(category_retention))
         db.commit()
+    if category_retention is not None:
+        from agent.expiry import refresh_policy
+        refresh_policy(user_id)
     return get_settings(user_id)
 
 
@@ -129,16 +141,13 @@ def forget_topic(user_id: str, topic: str) -> Dict[str, int]:
     fact_ids = [f["id"] for f in found["facts"]]
     workflow_ids = [w["id"] for w in found["workflows"]]
     loop_ids = [c["id"] for c in found["commitments"]]
+    from agent.expiry import forget_facts
     with SessionLocal() as db:
-        memory_ids = fact_ids + workflow_ids
-        if memory_ids:
+        if workflow_ids:
             db.query(MemoryEmbedding).filter(
-                MemoryEmbedding.user_id == user_id, MemoryEmbedding.memory_id.in_(memory_ids)
+                MemoryEmbedding.user_id == user_id, MemoryEmbedding.memory_id.in_(workflow_ids)
             ).delete(synchronize_session=False)
-        if fact_ids:
-            db.query(SemanticFact).filter(
-                SemanticFact.user_id == user_id, SemanticFact.id.in_(fact_ids)
-            ).delete(synchronize_session=False)
+        forget_facts(db, user_id, fact_ids)
         if workflow_ids:
             db.query(ProceduralWorkflow).filter(
                 ProceduralWorkflow.user_id == user_id, ProceduralWorkflow.id.in_(workflow_ids)
