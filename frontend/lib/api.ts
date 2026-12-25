@@ -1318,6 +1318,38 @@ export const saveMeetingNote = (key: string, note: string) =>
     { note }
   );
 
+// ---------------------------------------------------------------------------
+// WhatsApp  (task: Ember on WhatsApp, through Meta's Cloud API)
+// ---------------------------------------------------------------------------
+export type WhatsAppStatus = {
+  /** Whether this server has WhatsApp set up at all. */
+  configured: boolean;
+  /** Ember's WhatsApp number, e.g. "+15550001234". */
+  number: string | null;
+  /** Whether reminders can reach WhatsApp outside the 24-hour window. */
+  templates: boolean;
+  /** "tasks": memory, reminders, decisions and meetings only. */
+  scope: "tasks" | "open";
+  linked: {
+    /** Masked number ("+91 ••••• 4471") or "@username"; never the full number. */
+    label: string | null;
+    linked_at: string | null;
+    reminders_enabled: boolean;
+    briefs_enabled: boolean;
+    /** The user messaged in the last 24 hours, so Ember may write freely. */
+    window_open: boolean;
+    thread_id: string;
+  } | null;
+};
+
+export type WhatsAppLinkCode = { code: string; message: string; wa_link: string | null; expires_at: string };
+
+export const getWhatsApp = () => getJSON<WhatsAppStatus>("/channels/whatsapp");
+export const createWhatsAppLinkCode = () => sendJSON<WhatsAppLinkCode>("/channels/whatsapp/link", "POST");
+export const updateWhatsApp = (u: { reminders_enabled?: boolean; briefs_enabled?: boolean }) =>
+  sendJSON<WhatsAppStatus>("/channels/whatsapp", "PUT", u);
+export const unlinkWhatsApp = () => sendJSON<WhatsAppStatus>("/channels/whatsapp", "DELETE");
+
 export const createCalendarExport = () => sendJSON<{ url: string }>("/calendar/export", "POST");
 export const disableCalendarExport = () => sendJSON<{ status: string }>("/calendar/export", "DELETE");
 

@@ -164,9 +164,40 @@ async def meeting_brief(config: RunnableConfig) -> str:
 
 tools.append(meeting_brief)
 
+
+@_tool
+def log_decision(decision: str, why: str = "", review_in_days: int = 30, config: RunnableConfig = None) -> str:
+    """Record a decision the user has made, in their Decision Journal, so they can look back on how it
+    turned out. `decision`: what they decided, starting with a verb, e.g. "Take the Bangalore offer".
+    `why`: their reasons, in their words, if they gave any. `review_in_days`: when to ask how it went
+    (default 30). Only use it when the user says they decided something or asks you to log a decision;
+    never for something they are still weighing."""
+    cfg = (config or {}).get("configurable", {}) or {}
+    user_id = cfg.get("user_id")
+    if not user_id:
+        return "Decisions need a signed-in user."
+    try:
+        from datetime import datetime as _dt, timedelta as _td
+        from agent.decisions import create
+        days = max(1, min(int(review_in_days or 30), 365))
+        d = create(user_id, decision, context=why or None, review_at=_dt.utcnow() + _td(days=days))
+        return f"Logged the decision \"{d['title']}\". Ember will ask how it went in {days} days."
+    except ValueError as e:
+        return str(e)
+    except Exception as e:
+        print(f"  log_decision failed: {type(e).__name__}: {e}")
+        return "Couldn't log the decision just now. Tell the user it wasn't saved."
+
+
+tools.append(log_decision)
+
+# On WhatsApp (agent/whatsapp.py) Ember is a task assistant for the user's own
+# life, not a general-purpose one: only these tools, no web, code or images.
+WHATSAPP_TOOL_NAMES = {"set_reminder", "meeting_brief", "log_decision"}
+
 SERVER_CODING_TOOL_NAMES = {t.name for t in CODING_TOOLS}
 WEB_TOOL_NAMES = {"google_search", "scrape_url"}
-REMINDER_TOOL_NAMES = {"set_reminder"}
+REMINDER_TOOL_NAMES = {"set_reminder", "log_decision"}
 
 
 def resolve_tools(config: RunnableConfig | None) -> list:
@@ -206,6 +237,9 @@ def resolve_tools(config: RunnableConfig | None) -> list:
     # A brief is about the present, which a time-travel answer doesn't know.
     if cfg.get("as_of") or not cfg.get("user_id"):
         active = [t for t in active if t.name != "meeting_brief"]
+
+    if cfg.get("channel") == "whatsapp":
+        active = [t for t in active if t.name in WHATSAPP_TOOL_NAMES]
 
     return active
 
@@ -403,12 +437,20 @@ def call_model(state: State, config: RunnableConfig):
             "Use run_command to run or test code. All paths are relative to the workspace root; you cannot access files outside it. "
         )
 
+    channel = config.get("configurable", {}).get("channel")
+    if channel == "whatsapp":
+        from agent.whatsapp import prompt_line
+        web_tools_line, coding_tools_line, image_line = "", prompt_line(), ""
+    else:
+        image_line = ("If the user asks to generate, create, or draw an image/picture, use generate_image and output "
+                      "the resulting markdown exactly as returned by the tool. ")
+
     # We prepend a system message instructing the agent on its persona
     system_msg = SystemMessage(
         content="You are Ember AI, an advanced agentic AI system with a multi-layer memory architecture. "
                 "You assist the user with tasks and can draw on episodic, semantic, and procedural memories. "
-                + web_tools_line +
-                "If the user asks to generate, create, or draw an image/picture, use generate_image and output the resulting markdown exactly as returned by the tool. "
+                + web_tools_line
+                + image_line
                 + coding_tools_line +
                 "If the user has uploaded files, their content will be provided in the conversation context. "
                 "When writing code, use markdown code blocks with the language specified. "

@@ -228,9 +228,12 @@ def add_notification(
 
 async def notify(
     user_id: str, kind: str, title: str, body: str, url: Optional[str] = None,
-    loop_id: Optional[str] = None, send=None,
+    loop_id: Optional[str] = None, send=None, *, brief_key: Optional[str] = None, whatsapp=None,
 ) -> Dict[str, Any]:
-    """Record a notification and push it to the user's devices."""
+    """Record a notification, push it to the user's devices, and send it to
+    their WhatsApp if they linked it (agent/whatsapp.py). `brief_key` ties an
+    after-meeting question to its meeting, so a reply on WhatsApp becomes
+    the note."""
     if send is None:
         from agent.push import send_to_user as send
     note = add_notification(user_id, kind, title, body, url, loop_id)
@@ -239,6 +242,13 @@ async def notify(
         {"id": note["id"], "title": title, "body": body, "url": url or "/commitments", "tag": loop_id or note["id"]},
         "high" if kind == "reminder" else "normal",
     )
+    if whatsapp is None:
+        from agent.whatsapp import deliver as whatsapp
+    try:
+        note["whatsapp"] = await whatsapp(user_id, kind, title, body, url, brief_key=brief_key)
+    except Exception as e:
+        print(f"WhatsApp delivery skipped: {type(e).__name__}")
+        note["whatsapp"] = "failed"
     return note
 
 

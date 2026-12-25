@@ -26,6 +26,12 @@ import {
   removeCalendarFeed,
   createCalendarExport,
   disableCalendarExport,
+  getWhatsApp,
+  createWhatsAppLinkCode,
+  updateWhatsApp,
+  unlinkWhatsApp,
+  type WhatsAppStatus,
+  type WhatsAppLinkCode,
   type ApiKeyRecord,
   type NewMcpKey,
   type CalendarFeedInfo,
@@ -76,6 +82,12 @@ const Icon = {
       <line x1="14" x2="14" y1="2" y2="6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
       <line x1="8" x2="8" y1="10" y2="14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
       <line x1="16" x2="16" y1="18" y2="22" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  ),
+  whatsapp: (p: IconProps) => (
+    <svg viewBox="0 0 24 24" fill="none" width="22" height="22" className={p.className}>
+      <path d="M5 18.5V6.5A2.5 2.5 0 0 1 7.5 4h9A2.5 2.5 0 0 1 19 6.5v7a2.5 2.5 0 0 1-2.5 2.5H9z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+      <path d="M9 9h6M9 12h4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
     </svg>
   ),
   reminders: (p: IconProps) => (
@@ -162,6 +174,7 @@ const Icon = {
 type SectionKey =
   | "general"
   | "reminders"
+  | "whatsapp"
   | "calendar"
   | "account"
   | "privacy"
@@ -173,6 +186,7 @@ type SectionKey =
 const NAV: { key: SectionKey; label: string; Icon: (p: IconProps) => ReactNode }[] = [
   { key: "general", label: "General", Icon: Icon.general },
   { key: "reminders", label: "Reminders", Icon: Icon.reminders },
+  { key: "whatsapp", label: "WhatsApp", Icon: Icon.whatsapp },
   { key: "calendar", label: "Calendar", Icon: Icon.calendar },
   { key: "account", label: "Account", Icon: Icon.account },
   { key: "privacy", label: "Privacy", Icon: Icon.privacy },
@@ -585,6 +599,139 @@ const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"
   value: String(i),
   label: d,
 }));
+
+function WhatsAppSection() {
+  const [status, setStatus] = useState<WhatsAppStatus | null>(null);
+  const [code, setCode] = useState<WhatsAppLinkCode | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = () =>
+    getWhatsApp()
+      .then((s) => {
+        setStatus(s);
+        if (s.linked) setCode(null);
+      })
+      .catch(() => setError("Couldn't load your WhatsApp settings."));
+
+  useEffect(() => {
+    refresh();
+  }, []);
+
+  // While a code is showing, look for the link to complete.
+  useEffect(() => {
+    if (!code) return;
+    const t = setInterval(refresh, 3000);
+    return () => clearInterval(t);
+  }, [code]);
+
+  async function run(fn: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't save that. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const linked = status?.linked;
+
+  return (
+    <>
+      <SectionTitle>WhatsApp</SectionTitle>
+      <p className="-mt-2 mb-2 text-[13px] leading-relaxed text-muted">
+        Message Ember on WhatsApp to remember something, ask what it knows, set a reminder, log a decision or get a
+        brief before a meeting. Reminders and briefs can come to WhatsApp too.
+        {status?.scope === "tasks" && " On WhatsApp, Ember sticks to these; the app does everything else."}
+      </p>
+
+      {error && <p className="mb-2 text-[13px] text-foreground">{error}</p>}
+
+      {!status ? (
+        !error && <p className="py-6 text-[13px] text-faint">Loading…</p>
+      ) : !status.configured ? (
+        <p className="py-4 text-[13px] text-muted">
+          WhatsApp isn&apos;t set up on this server yet. Whoever runs Ember needs to add a WhatsApp Business number
+          (see the backend README).
+        </p>
+      ) : linked ? (
+        <>
+          <Row label="Linked number" hint={linked.linked_at ? `Since ${new Date(linked.linked_at).toLocaleDateString()}.` : undefined}>
+            <div className="flex items-center gap-3">
+              <span className="font-mono text-[13px] text-foreground">{linked.label}</span>
+              <DangerButton
+                disabled={busy}
+                onClick={() => {
+                  if (confirm("Disconnect WhatsApp? Ember will stop messaging this number.")) {
+                    run(async () => setStatus(await unlinkWhatsApp()));
+                  }
+                }}
+              >
+                Disconnect
+              </DangerButton>
+            </div>
+          </Row>
+          <Row label="Reminders on WhatsApp" hint="Commitment reminders, the morning summary and the weekly review nudge.">
+            <Toggle
+              checked={linked.reminders_enabled}
+              onChange={(v) => run(async () => setStatus(await updateWhatsApp({ reminders_enabled: v })))}
+            />
+          </Row>
+          <Row label="Meeting briefs on WhatsApp" hint="The brief before a meeting, and the question after it. Reply to that question and it becomes the meeting's note.">
+            <Toggle
+              checked={linked.briefs_enabled}
+              onChange={(v) => run(async () => setStatus(await updateWhatsApp({ briefs_enabled: v })))}
+            />
+          </Row>
+          <Row
+            label="When Ember can write first"
+            hint={
+              status.templates
+                ? "Any time. Within 24 hours of your last message it writes freely; after that it uses a short approved message."
+                : "Only within 24 hours of your last message to Ember there, which is WhatsApp's rule. Outside that, reminders stay in the app."
+            }
+          >
+            <span className="font-mono text-[12px] text-faint">{linked.window_open ? "window open" : "window closed"}</span>
+          </Row>
+          <Row label="Conversation" hint="What you and Ember say on WhatsApp is kept as a chat here too.">
+            <Link href={`/reflect?chat=${encodeURIComponent(linked.thread_id)}`} className="text-[13px] text-foreground underline-offset-4 hover:underline">
+              Open
+            </Link>
+          </Row>
+        </>
+      ) : (
+        <Row
+          label="Connect your number"
+          hint={
+            code
+              ? `Send this message to Ember${status.number ? ` at ${status.number}` : ""} from your WhatsApp. The code works once, for 15 minutes.`
+              : "Ember gives you a one-time code to send from WhatsApp. That's how it knows the number is yours."
+          }
+        >
+          {code ? (
+            <div className="flex flex-col items-end gap-2">
+              <span className="rounded-lg border border-border px-3 py-1.5 font-mono text-[14px] tracking-wider text-foreground">
+                {code.message}
+              </span>
+              {code.wa_link && (
+                <a href={code.wa_link} target="_blank" rel="noreferrer" className="text-[13px] text-foreground underline-offset-4 hover:underline">
+                  Open WhatsApp with it filled in
+                </a>
+              )}
+            </div>
+          ) : (
+            <DangerButton disabled={busy} onClick={() => run(async () => setCode(await createWhatsAppLinkCode()))}>
+              Get a code
+            </DangerButton>
+          )}
+        </Row>
+      )}
+    </>
+  );
+}
 
 function RemindersSection() {
   const [settings, setSettings] = useState<ReminderSettings | null>(null);
@@ -1642,6 +1789,7 @@ function ConnectorsSection() {
 const SECTIONS: Record<SectionKey, () => ReactNode> = {
   general: GeneralSection,
   reminders: RemindersSection,
+  whatsapp: WhatsAppSection,
   calendar: CalendarSection,
   account: AccountSection,
   privacy: PrivacySection,

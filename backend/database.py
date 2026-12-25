@@ -27,7 +27,10 @@ APP_DB_ROLE = os.getenv("APP_DB_ROLE", "ember_app")
 # Tables whose rows belong to one user, guarded by row-level security. Added
 # a few at a time, each batch after checking every path that reads or writes
 # it runs with a tenant or as system (see tenancy.py).
-RLS_TABLES = ("semantic_facts", "memory_embeddings", "wellbeing_checkins", "decisions", "meeting_briefs")
+RLS_TABLES = (
+    "semantic_facts", "memory_embeddings", "wellbeing_checkins", "decisions", "meeting_briefs",
+    "channel_identities", "channel_link_codes",
+)
 _rls = {"role": None, "enforced": False, "reason": "not set up yet"}
 
 
@@ -484,6 +487,38 @@ class MeetingBrief(Base):
     followup_sent_at = Column(DateTime, nullable=True)
     note = Column(Text, nullable=True)
     noted_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ChannelIdentity(Base):
+    """A messaging account linked to an Ember user (agent/whatsapp.py). On
+    WhatsApp a person is known by their business-scoped user ID (BSUID) and,
+    when Meta shares it, their phone number; each is stored encrypted for
+    sending and as a keyed hash for finding the account on an inbound message.
+    One per user per channel."""
+    __tablename__ = "channel_identities"
+    id = Column(String, primary_key=True)
+    user_id = Column(String, index=True, nullable=False)
+    channel = Column(String, nullable=False, default="whatsapp")
+    bsuid_hash = Column(String, nullable=True, index=True)
+    phone_hash = Column(String, nullable=True, index=True)
+    bsuid_encrypted = Column(Text, nullable=True)
+    phone_encrypted = Column(Text, nullable=True)
+    label = Column(String, nullable=True)            # "+91 ••••• 4471", never the full number
+    thread_id = Column(String, nullable=False)       # the chat this channel's messages go to
+    reminders_enabled = Column(Boolean, default=True)
+    briefs_enabled = Column(Boolean, default=True)
+    last_inbound_at = Column(DateTime, nullable=True)  # opens WhatsApp's 24-hour reply window
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ChannelLinkCode(Base):
+    """A one-time code the user sends from WhatsApp to link it. Only its hash is kept."""
+    __tablename__ = "channel_link_codes"
+    code_hash = Column(String, primary_key=True)
+    user_id = Column(String, index=True, nullable=False)
+    channel = Column(String, nullable=False, default="whatsapp")
+    expires_at = Column(DateTime, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 

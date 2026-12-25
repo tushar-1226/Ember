@@ -209,6 +209,7 @@ async def run_turn(
     tool_bridge_id: Optional[str] = None,
     is_disconnected: Optional[Callable[[], Awaitable[bool]]] = None,
     regenerate: bool = False,
+    channel: Optional[str] = None,
 ) -> AsyncIterator[dict[str, Any]]:
     from agent.models import get_model
     from agent.graph import generate_image
@@ -222,6 +223,8 @@ async def run_turn(
         "temporary": temporary,
         "tool_host": tool_host,
         "tool_bridge_id": tool_bridge_id,
+        # "whatsapp": a narrower tool set and prompt (agent/graph.py, agent/whatsapp.py)
+        "channel": channel,
     }}
 
     if tool_host == "server":

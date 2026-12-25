@@ -52,6 +52,47 @@ A sweep runs every 15 minutes. Expired facts are excluded from every read right 
 
 `python test_expiry.py` checks all of the above on SQLite.
 
+## WhatsApp
+
+Ember can be messaged on WhatsApp through Meta's official WhatsApp Cloud API (`agent/whatsapp.py`). Unofficial WhatsApp Web libraries are never used: they break WhatsApp's terms and get numbers banned.
+
+**What it does there.** Meta's WhatsApp Business terms allow general-purpose AI assistants only in a few markets (India is not one of them). So by default (`WHATSAPP_SCOPE=tasks`) Ember on WhatsApp sticks to the user's own life:
+- remembering what they say, and answering from their memory;
+- reminders and commitments;
+- decisions (`log_decision`);
+- meeting briefs.
+
+It declines anything else in one sentence and points to the app. `WHATSAPP_SCOPE=open` removes that limit; using it is the deployer's decision and risk. Messages go through the same turn as the web chat, into a "WhatsApp" chat, so memory, privacy settings and the extractor all apply.
+
+**Setup, in Meta's developer dashboard.**
+1. Create a Meta app with the WhatsApp product, add a business phone number, and make a permanent token (a System User token with `whatsapp_business_messaging`).
+2. Set the webhook URL to `<PUBLIC_API_URL>/webhooks/whatsapp`, with a verify token of your choosing, and subscribe to the `messages` field.
+3. Put these in `backend/.env`:
+
+   ```
+   WHATSAPP_TOKEN=...              # the permanent token
+   WHATSAPP_PHONE_NUMBER_ID=...    # from the API setup page, not the phone number itself
+   WHATSAPP_APP_SECRET=...         # App settings > Basic; webhooks are verified with it
+   WHATSAPP_VERIFY_TOKEN=...       # the verify token you chose in step 2
+   WHATSAPP_BUSINESS_NUMBER=+91... # shown to users, and used for the wa.me link
+   WHATSAPP_TEMPLATE=...           # optional; see the 24-hour window below
+   WHATSAPP_TEMPLATE_LANG=en       # optional
+   WHATSAPP_GRAPH_VERSION=v27.0    # optional
+   FRONTEND_URL=https://...        # optional; links back to the app in messages
+   ```
+
+   Without the first four, the feature stays off and the webhook returns 404.
+
+**Linking a number.** Under Settings > WhatsApp the user gets a one-time code and sends `link <code>`; a wa.me link fills the message in. The code works once and expires after 15 minutes. Only its hash is stored, and guesses are rate-limited per sender.
+
+**Identifying users.** Since April 2026 WhatsApp identifies users by a business-scoped user ID (BSUID). The phone number is sometimes withheld. Ember stores both, encrypted for sending and as keyed hashes for lookup, and follows number-change system messages.
+
+**The 24-hour window.** Reminders, briefs and the after-meeting question also go to WhatsApp if the user leaves them on. Within 24 hours of the user's last message they go as text. After that WhatsApp only allows an approved template. Create a utility template with two body variables, `{{1}}` for the title and `{{2}}` for the text, and set `WHATSAPP_TEMPLATE` to its name. Without one, those notifications stay in the app. Meta charges per message: check its current pricing.
+
+**Meeting notes.** If the user replies to the after-meeting question (swipe-reply), the reply becomes that meeting's note.
+
+`python test_whatsapp.py` checks this against a fake Cloud API.
+
 ## Meeting briefs
 
 Ember can brief you before a meeting (`agent/meeting_brief.py`).

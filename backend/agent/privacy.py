@@ -200,6 +200,15 @@ def processing() -> List[Dict[str, str]]:
             ),
         },
     ]
+    from agent import whatsapp
+    if whatsapp.configured():
+        out.append({
+            "what": "WhatsApp",
+            "detail": (
+                "If you link WhatsApp, what you send Ember there, and what it sends back, passes through Meta's "
+                "WhatsApp Cloud API. Your number is stored encrypted."
+            ),
+        })
     from agent.models import background_backups
 
     backups = background_backups()

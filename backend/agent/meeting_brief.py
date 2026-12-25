@@ -492,6 +492,6 @@ async def sweep(now: Optional[datetime] = None, send=None) -> Dict[str, int]:
             continue
         await notify(user_id, "followup", f"How did {title} go?"[:120],
                      "Anything worth remembering? Add a note and Ember will keep it.",
-                     f"/today?brief={key}", send=send)
+                     f"/today?brief={key}", send=send, brief_key=key)
         sent["followups"] += 1
     return sent

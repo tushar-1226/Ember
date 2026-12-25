@@ -73,3 +73,13 @@ def system_task(coro) -> asyncio.Task:
     ctx.run(_system.set, True)
     ctx.run(_user.set, None)
     return asyncio.get_running_loop().create_task(coro, context=ctx)
+
+
+def user_task(user_id: str, coro) -> asyncio.Task:
+    """Start work for one user, as that user and never as system, in a context
+    of its own: for code that found the user while running as system (an
+    unauthenticated webhook) and must not keep the system flag."""
+    ctx = contextvars.copy_context()
+    ctx.run(_system.set, False)
+    ctx.run(_user.set, user_id)
+    return asyncio.get_running_loop().create_task(coro, context=ctx)

@@ -80,6 +80,9 @@ async def lifespan(app: FastAPI):
     
     # Compile the graph with the Postgres checkpointer
     app.state.graph = workflow.compile(checkpointer=app.state.checkpointer)
+    # WhatsApp messages arrive by webhook, outside any request that holds the graph.
+    from agent import whatsapp
+    whatsapp.set_graph(app.state.graph)
     yield
     await app.state.pool.close()
 
@@ -274,7 +277,7 @@ async def delete_account(user_id: str = Depends(get_current_user)):
         Resurfacing, UserConnection, AmbientEvent, FlowerSettings, OpenLoop,
         ApiKey, CliAuthRequest, WeeklyReflection, PrivacySettings, Decision, WellbeingCheckin,
         PasswordReset, ReminderSettings, Notification, PushSubscription, WeeklyReview,
-        CalendarFeed, CalendarEvent, CalendarExport, MeetingBrief,
+        CalendarFeed, CalendarEvent, CalendarExport, MeetingBrief, ChannelIdentity, ChannelLinkCode,
     )
     with SessionLocal() as db:
         session_ids = [r[0] for r in db.query(ChatSession.id).filter(ChatSession.user_id == user_id).all()]
@@ -308,6 +311,8 @@ async def delete_account(user_id: str = Depends(get_current_user)):
         db.query(CalendarFeed).filter(CalendarFeed.user_id == user_id).delete(synchronize_session=False)
         db.query(CalendarExport).filter(CalendarExport.user_id == user_id).delete(synchronize_session=False)
         db.query(MeetingBrief).filter(MeetingBrief.user_id == user_id).delete(synchronize_session=False)
+        db.query(ChannelIdentity).filter(ChannelIdentity.user_id == user_id).delete(synchronize_session=False)
+        db.query(ChannelLinkCode).filter(ChannelLinkCode.user_id == user_id).delete(synchronize_session=False)
         db.query(PasswordReset).filter(PasswordReset.user_id == user_id).delete(synchronize_session=False)
         db.query(User).filter(User.id == user_id).delete(synchronize_session=False)
         db.commit()
@@ -1465,6 +1470,79 @@ async def put_reminder_settings(payload: ReminderSettingsUpdate, user_id: str = 
     return _reminder_state(user_id)
 
 
+# ---- WhatsApp (agent/whatsapp.py) ----
+
+@app.get("/channels/whatsapp")
+async def whatsapp_status(user_id: str = Depends(get_current_user)):
+    """Whether WhatsApp is set up on this server, and this user's link."""
+    from agent import whatsapp
+    return whatsapp.status(user_id)
+
+
+@app.post("/channels/whatsapp/link")
+async def whatsapp_link_code(user_id: str = Depends(get_current_user)):
+    """A one-time code to send from WhatsApp, which links that number to this account."""
+    from agent import ratelimit, whatsapp
+    if not whatsapp.configured():
+        raise HTTPException(status_code=503, detail="WhatsApp isn't set up on this server.")
+    if ratelimit.hit(f"wa:new-code:{user_id}", 3600) > 20:
+        raise _too_many(3600, "link codes")
+    return whatsapp.create_link_code(user_id)
+
+
+class WhatsAppPrefs(BaseModel):
+    reminders_enabled: Optional[bool] = None
+    briefs_enabled: Optional[bool] = None
+
+
+@app.put("/channels/whatsapp")
+async def whatsapp_prefs(payload: WhatsAppPrefs, user_id: str = Depends(get_current_user)):
+    """Which notifications go to WhatsApp."""
+    from agent import whatsapp
+    if not whatsapp.update_prefs(user_id, payload.reminders_enabled, payload.briefs_enabled):
+        raise HTTPException(status_code=404, detail="WhatsApp isn't linked.")
+    return whatsapp.status(user_id)
+
+
+@app.delete("/channels/whatsapp")
+async def whatsapp_unlink(user_id: str = Depends(get_current_user)):
+    from agent import whatsapp
+    whatsapp.unlink(user_id)
+    return whatsapp.status(user_id)
+
+
+@app.get("/webhooks/whatsapp")
+async def whatsapp_verify(request: Request):
+    """Meta's one-time check that this endpoint is ours."""
+    from agent import whatsapp
+    q = request.query_params
+    challenge = whatsapp.verify_subscription(q.get("hub.mode"), q.get("hub.verify_token"), q.get("hub.challenge"))
+    if challenge is None:
+        raise HTTPException(status_code=403, detail="Verification failed.")
+    return PlainTextResponse(challenge)
+
+
+@app.post("/webhooks/whatsapp")
+async def whatsapp_webhook(request: Request):
+    """Inbound WhatsApp messages. Signed by Meta with the app secret; answered
+    at once and processed in the background (Meta retries slow webhooks)."""
+    from agent import whatsapp
+    from tenancy import system_task
+    if not whatsapp.configured():
+        raise HTTPException(status_code=404, detail="Not found.")
+    raw = await request.body()
+    if len(raw) > whatsapp.MAX_BODY:
+        raise HTTPException(status_code=413, detail="Too large.")
+    if not whatsapp.verify_signature(raw, request.headers.get("x-hub-signature-256")):
+        raise HTTPException(status_code=401, detail="Bad signature.")
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Not JSON.")
+    system_task(whatsapp.process_payload(payload))
+    return {"ok": True}
+
+
 # ---- Meeting briefs (agent/meeting_brief.py) ----
 
 @app.get("/calendar/briefs/next")
@@ -2580,7 +2658,9 @@ async def export_user_data(user_id: str = Depends(get_current_user)):
     from agent.decisions import serialize as serialize_decision
     from agent.open_loops import _serialize as serialize_loop
     from agent.wellbeing import serialize as serialize_checkin
+    from agent.whatsapp import status as whatsapp_status
 
+    wa = whatsapp_status(user_id)["linked"]
     with SessionLocal() as db:
         user = db.query(User).filter(User.id == user_id).first()
         projects = db.query(Project).filter(Project.user_id == user_id).all()
@@ -2628,6 +2708,7 @@ async def export_user_data(user_id: str = Depends(get_current_user)):
             "notifications": _export_notifications(user_id),
             "weekly_reviews": _export_reviews(user_id),
             "calendars": _export_calendars(user_id),
+            "whatsapp": {"linked": wa["label"], "linked_at": wa["linked_at"]} if wa else None,
             "meeting_notes": [
                 {"title": b.title, "starts_at": b.starts_at.isoformat() if b.starts_at else None, "note": b.note}
                 for b in db.query(MeetingBrief).filter(MeetingBrief.user_id == user_id, MeetingBrief.note.isnot(None)).all()
