@@ -41,6 +41,7 @@ export function CustomizePanel({
       {open && (
         <>
           <motion.div
+            key="backdrop"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -48,6 +49,7 @@ export function CustomizePanel({
             className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm"
           />
           <motion.aside
+            key="panel"
             initial={{ x: "100%" }}
             animate={{ x: 0 }}
             exit={{ x: "100%" }}
