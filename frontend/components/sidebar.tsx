@@ -7,7 +7,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
 import { getChats, getLoops, type ChatSummary } from "@/lib/api";
 import { dueGroup, LOOPS_CHANGED } from "@/lib/commitments";
-import { NotificationBell, NotificationToast, useNotifications } from "@/components/notifications";
+import { NotificationBell, useNotifications } from "@/components/notifications";
 import { CommandPalette, openCommandPalette } from "@/components/command-palette";
 
 /* --- Inline icons (no external icon lib) ------------------------------------ */
@@ -381,7 +381,6 @@ export function Sidebar({
   return (
     <>
       <CommandPalette chats={chats} onSelectChat={selectChat} onNewChat={newChat} />
-      <NotificationToast note={notes.toast} onClose={notes.dismissToast} />
 
       {/* Mobile open button */}
       <button

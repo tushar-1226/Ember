@@ -8,6 +8,7 @@
 import { useEffect, useState } from "react";
 import { deleteMemoryFact, getFadingMemories, keepMemory, type SemanticFact } from "@/lib/api";
 import { shortDate } from "@/lib/memory-format";
+import { confirmAction, toastError } from "@/components/feedback";
 
 export default function FadingPage() {
   const [fading, setFading] = useState<SemanticFact[] | null>(null);
@@ -33,13 +34,19 @@ export default function FadingPage() {
   }
 
   async function release(id: string) {
-    if (!confirm("Let this memory go? This can't be undone.")) return;
+    const ok = await confirmAction({
+      title: "Let this memory go?",
+      body: "This can't be undone.",
+      confirmLabel: "Let it go",
+      danger: true,
+    });
+    if (!ok) return;
     setBusyId(id);
     try {
       await deleteMemoryFact(id);
       setFading((prev) => prev && prev.filter((f) => f.id !== id));
-    } catch {
-      /* leave it listed */
+    } catch (e) {
+      toastError(e, "Couldn't let that memory go. Try again.");
     } finally {
       setBusyId(null);
     }

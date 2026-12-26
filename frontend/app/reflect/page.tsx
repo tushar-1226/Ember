@@ -8,6 +8,7 @@ import { CustomizePanel } from "@/components/customize-panel";
 import { ATTACHED_NOTE, ChatMessageItem, toChatMsgs, type ChatMsg } from "@/components/chat-message";
 import { ResurfacingCard } from "@/components/resurfacing-card";
 import { notifyLoopsChanged } from "@/lib/commitments";
+import { OFFLINE_MESSAGE, humanize } from "@/lib/errors";
 import {
   streamChat,
   getModels,
@@ -464,7 +465,7 @@ export default function ReflectPage() {
         },
         controller.signal
       );
-    } catch {
+    } catch (err) {
       if (controller.signal.aborted) {
         // Keep what arrived; the server saves the same text as a stopped reply.
         setMessages((m) => {
@@ -475,7 +476,7 @@ export default function ReflectPage() {
       } else {
         setMessages((m) => {
           const copy = [...m];
-          copy[copy.length - 1] = { role: "assistant", content: "Couldn't reach Ember. Check your connection and try again." };
+          copy[copy.length - 1] = { role: "assistant", content: humanize(err, OFFLINE_MESSAGE) };
           return copy;
         });
       }

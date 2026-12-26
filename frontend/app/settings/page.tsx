@@ -51,6 +51,8 @@ import {
   type ProfileForm,
 } from "@/lib/preferences";
 import { browserTimeZone, disablePush, enablePush, notifyPushChanged, pushState, type PushState } from "@/lib/push";
+import { confirmAction, toast, toastError } from "@/components/feedback";
+import { humanize } from "@/lib/errors";
 
 /** Compact human token count: 1234 -> "1.2K", 1_830_000 -> "1.83M". */
 function fmtTokens(n: number): string {
@@ -631,7 +633,7 @@ function WhatsAppSection() {
     try {
       await fn();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't save that. Try again.");
+      setError(humanize(e, "Couldn't save that. Try again."));
     } finally {
       setBusy(false);
     }
@@ -654,8 +656,8 @@ function WhatsAppSection() {
         !error && <p className="py-6 text-[13px] text-faint">Loading…</p>
       ) : !status.configured ? (
         <p className="py-4 text-[13px] text-muted">
-          WhatsApp isn&apos;t set up on this server yet. Whoever runs Ember needs to add a WhatsApp Business number
-          (see the backend README).
+          WhatsApp isn&apos;t available on this Ember yet. Whoever runs it needs to connect a WhatsApp Business
+          number first.
         </p>
       ) : linked ? (
         <>
@@ -664,10 +666,14 @@ function WhatsAppSection() {
               <span className="font-mono text-[13px] text-foreground">{linked.label}</span>
               <DangerButton
                 disabled={busy}
-                onClick={() => {
-                  if (confirm("Disconnect WhatsApp? Ember will stop messaging this number.")) {
-                    run(async () => setStatus(await unlinkWhatsApp()));
-                  }
+                onClick={async () => {
+                  const ok = await confirmAction({
+                    title: "Disconnect WhatsApp?",
+                    body: "Ember will stop messaging this number.",
+                    confirmLabel: "Disconnect",
+                    danger: true,
+                  });
+                  if (ok) run(async () => setStatus(await unlinkWhatsApp()));
                 }}
               >
                 Disconnect
@@ -754,7 +760,7 @@ function RemindersSection() {
     try {
       await fn();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't save that. Try again.");
+      setError(humanize(e, "Couldn't save that. Try again."));
     } finally {
       setBusy(false);
     }
@@ -968,7 +974,7 @@ function CalendarSection() {
     try {
       await fn();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Something went wrong. Try again.");
+      setError(humanize(e, "Something went wrong. Try again."));
     } finally {
       setBusy(null);
     }
@@ -988,12 +994,19 @@ function CalendarSection() {
       setFeeds((prev) => (prev ?? []).map((x) => (x.id === id ? f : x)));
     });
 
-  const remove = (f: CalendarFeedInfo) =>
-    run(`remove-${f.id}`, async () => {
-      if (!window.confirm(`Stop following ${f.label}? Its events leave Ember.`)) return;
+  const remove = async (f: CalendarFeedInfo) => {
+    const ok = await confirmAction({
+      title: `Stop following ${f.label}?`,
+      body: "Its events leave Ember.",
+      confirmLabel: "Stop following",
+      danger: true,
+    });
+    if (!ok) return;
+    return run(`remove-${f.id}`, async () => {
       await removeCalendarFeed(f.id);
       setFeeds((prev) => (prev ?? []).filter((x) => x.id !== f.id));
     });
+  };
 
   const makeLink = () =>
     run("export", async () => {
@@ -1163,13 +1176,19 @@ function TrustedDevices() {
 
   const revoke = async (device: ApiKeyRecord) => {
     const name = device.label ?? device.prefix;
-    if (!window.confirm(`Sign out ${name}? It will stop working immediately.`)) return;
+    const ok = await confirmAction({
+      title: `Sign out ${name}?`,
+      body: "It stops working immediately.",
+      confirmLabel: "Sign out",
+      danger: true,
+    });
+    if (!ok) return;
     setRevoking(device.id);
     try {
       await revokeApiKey(device.id);
       setDevices((current) => (current ?? []).filter((d) => d.id !== device.id));
-    } catch {
-      window.alert("Couldn't sign that device out. Please try again.");
+    } catch (e) {
+      toastError(e, "Couldn't sign that device out. Try again.");
     } finally {
       setRevoking(null);
     }
@@ -1234,17 +1253,20 @@ function AccountSection() {
   const handleLogOut = () => signOut({ callbackUrl: "/login" });
 
   const handleDeleteAccount = async () => {
-    if (!window.confirm("Permanently delete your account and everything Ember remembers about you? This cannot be undone.")) {
-      return;
-    }
+    const ok = await confirmAction({
+      title: "Delete your account?",
+      body: "Your account and everything Ember remembers about you are deleted for good. This can't be undone.",
+      confirmLabel: "Delete account",
+      danger: true,
+    });
+    if (!ok) return;
     setDeleting(true);
     try {
       await deleteAccount();
       await signOut({ callbackUrl: "/login" });
     } catch (e) {
-      console.error(e);
       setDeleting(false);
-      window.alert("Couldn't delete your account. Please try again.");
+      toastError(e, "Couldn't delete your account. Try again.");
     }
   };
 
@@ -1327,7 +1349,7 @@ function UsageSection() {
 
       {status === "error" && (
         <div className="rounded-xl border border-border-soft bg-surface p-6 text-[13px] text-muted">
-          Couldn&apos;t reach Ember&apos;s usage data. Is the backend running on :8080?
+          Couldn&apos;t load your usage right now. Try again in a moment.
         </div>
       )}
 
@@ -1393,20 +1415,25 @@ function PrivacySection() {
 
   const handleImport = async (file: File | undefined) => {
     if (!file) return;
-    if (!window.confirm("Import this file into your account? Existing data stays untouched — this only adds.")) {
+    const ok = await confirmAction({
+      title: "Import this file?",
+      body: "It only adds to your account. Nothing you already have changes.",
+      confirmLabel: "Import",
+    });
+    if (!ok) {
       if (importFileRef.current) importFileRef.current.value = "";
       return;
     }
     setImporting(true);
     try {
       const summary = await importUserData(file);
-      window.alert(
-        `Imported ${summary.projects} projects, ${summary.chats} chats (${summary.messages} messages), ` +
-        `${summary.semantic_facts} facts, ${summary.procedural_workflows} workflows.`
+      toast(
+        `${summary.projects} projects, ${summary.chats} chats (${summary.messages} messages), ` +
+          `${summary.semantic_facts} memories and ${summary.procedural_workflows} workflows.`,
+        { title: "Import done", tone: "done", duration: 8000 },
       );
     } catch (e) {
-      console.error(e);
-      window.alert("Couldn't import that file. Please check it's an Ember export and try again.");
+      toastError(e, "Couldn't import that file. Check it's an Ember export and try again.");
     } finally {
       setImporting(false);
       if (importFileRef.current) importFileRef.current.value = "";
@@ -1424,23 +1451,27 @@ function PrivacySection() {
       a.click();
       URL.revokeObjectURL(url);
     } catch (e) {
-      console.error(e);
-      window.alert("Couldn't export your data. Please try again.");
+      toastError(e, "Couldn't export your data. Try again.");
     } finally {
       setExporting(false);
     }
   };
 
   const handleClearMemory = async () => {
-    if (!window.confirm("Permanently forget every stored memory? This cannot be undone.")) return;
+    const ok = await confirmAction({
+      title: "Forget every memory?",
+      body: "Everything Ember has learned about you is deleted. Chats stay. This can't be undone.",
+      confirmLabel: "Forget everything",
+      danger: true,
+    });
+    if (!ok) return;
     setClearing(true);
     try {
       await clearAllMemory();
       setCleared(true);
       setTimeout(() => setCleared(false), 2200);
     } catch (e) {
-      console.error(e);
-      window.alert("Couldn't clear memory. Please try again.");
+      toastError(e, "Couldn't clear your memory. Try again.");
     } finally {
       setClearing(false);
     }
@@ -1645,14 +1676,20 @@ function ConnectorsSection() {
       setReadOnly(false);
       setKeys(await getApiKeys().then((all) => all.filter((k) => k.scope === "mcp" || k.scope === "mcp_read")));
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't create the connection.");
+      setError(humanize(e, "Couldn't create the connection."));
     } finally {
       setBusy(null);
     }
   };
 
   const remove = async (k: ApiKeyRecord) => {
-    if (!window.confirm(`Remove ${k.label ?? "this connection"}? It will lose access to your memory at once.`)) return;
+    const ok = await confirmAction({
+      title: `Remove ${k.label ?? "this connection"}?`,
+      body: "It loses access to your memory at once.",
+      confirmLabel: "Remove",
+      danger: true,
+    });
+    if (!ok) return;
     setBusy(k.id);
     try {
       await revokeApiKey(k.id);

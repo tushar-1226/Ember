@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { Sidebar } from "@/components/sidebar";
 import { getChats, getProjects, createProject, deleteProject, type ChatSummary, type ProjectSummary } from "@/lib/api";
 import { motion, AnimatePresence } from "framer-motion";
+import { toastError } from "@/components/feedback";
 
 export default function ProjectsPage() {
   const router = useRouter();
@@ -29,7 +30,7 @@ export default function ProjectsPage() {
       const proj = await createProject(newTitle, newDescription);
       router.push(`/projects/${proj.id}`);
     } catch (err) {
-      console.error("Failed to create project:", err);
+      toastError(err, "Couldn't create that project. Try again.");
     }
   };
 
@@ -139,7 +140,7 @@ export default function ProjectsPage() {
                           e.stopPropagation();
                           setProjectToDelete(p.id);
                         }}
-                        className="absolute top-4 right-4 text-muted hover:text-red-400 p-1.5 rounded-md hover:bg-red-400/10 transition-colors opacity-0 group-hover:opacity-100"
+                        className="absolute top-4 right-4 text-muted hover:text-foreground p-1.5 rounded-md hover:bg-raised transition-colors opacity-0 group-hover:opacity-100"
                         aria-label="Delete project"
                       >
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -277,8 +278,7 @@ export default function ProjectsPage() {
                         setProjects(projects.filter(p => p.id !== projectToDelete));
                         setProjectToDelete(null);
                       } catch (err) {
-                        console.error(err);
-                        alert("Failed to delete project.");
+                        toastError(err, "Couldn't delete that project. Try again.");
                       }
                     }}
                     className="px-4 py-2 rounded-xl text-sm font-medium text-void bg-ember-amber hover:bg-ember-gold transition-colors"

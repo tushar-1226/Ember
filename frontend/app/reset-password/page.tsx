@@ -10,6 +10,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { AuthCard, AuthError, authButton, authInput } from "@/components/auth-card";
 import { checkPasswordReset, resetPassword } from "@/lib/api";
+import { humanize } from "@/lib/errors";
 
 type State = "checking" | "invalid" | "ready" | "done";
 
@@ -70,7 +71,7 @@ export default function ResetPasswordPage() {
       await resetPassword(token, password);
       setState("done");
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Something went wrong. Try again.";
+      const msg = humanize(err, "Something went wrong. Try again.");
       if (/expired|already used/i.test(msg)) setState("invalid");
       else setError(msg);
     } finally {

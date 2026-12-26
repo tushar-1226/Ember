@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
+import { confirmAction, toastError } from "@/components/feedback";
 import {
   getFlowerConnections,
   getFlowerFeed,
@@ -221,8 +222,8 @@ export default function FlowerDashboardPage() {
       ]);
       setConnections(connData);
       setFeed(feedData);
-    } catch (e) {
-      console.error("Failed to load flower data", e);
+    } catch {
+      /* offline or signed out: the next poll tries again */
     }
   }, []);
 
@@ -242,7 +243,7 @@ export default function FlowerDashboardPage() {
         setEveningWindow(s.evening_window);
         setDeliveryMethod(DELIVERY_VALUE_TO_LABEL[s.delivery_method] || "Desktop Notification");
       })
-      .catch((e) => console.error("Failed to load flower settings", e));
+      .catch(() => {});
   }, []);
 
   const handleForceSync = async () => {
@@ -251,7 +252,7 @@ export default function FlowerDashboardPage() {
       await forceSyncFlower();
       await fetchData();
     } catch (e) {
-      console.error(e);
+      toastError(e, "Couldn't sync just now. Try again.");
     } finally {
       setIsSyncing(false);
     }
@@ -270,22 +271,26 @@ export default function FlowerDashboardPage() {
       setPrefsSaved(true);
       setTimeout(() => setPrefsSaved(false), 2200);
     } catch (e) {
-      console.error(e);
-      window.alert("Couldn't save preferences. Please try again.");
+      toastError(e, "Couldn't save your preferences. Try again.");
     } finally {
       setSavingPrefs(false);
     }
   };
 
   const handleClearCache = async () => {
-    if (!window.confirm("Clear all ambient event history? This cannot be undone.")) return;
+    const ok = await confirmAction({
+      title: "Clear all ambient history?",
+      body: "Every event Ember picked up from your connected apps goes. This can't be undone.",
+      confirmLabel: "Clear",
+      danger: true,
+    });
+    if (!ok) return;
     setClearingCache(true);
     try {
       await clearAmbientFeed();
       setFeed([]);
     } catch (e) {
-      console.error(e);
-      window.alert("Couldn't clear ambient cache. Please try again.");
+      toastError(e, "Couldn't clear the history. Try again.");
     } finally {
       setClearingCache(false);
     }
@@ -303,7 +308,7 @@ export default function FlowerDashboardPage() {
         const { url } = await startSpotifyConnect();
         window.location.href = url;
       } catch (e) {
-        console.error("Couldn't start Spotify connect.", e);
+        toastError(e, "Couldn't start connecting Spotify. Try again.");
       }
       return;
     }
@@ -321,7 +326,7 @@ export default function FlowerDashboardPage() {
       await connectFlowerService(provider, token);
       await fetchData(); // Refresh connections
     } catch (e) {
-      console.error("Failed to connect", e);
+      toastError(e, "Couldn't connect that. Try again.");
     }
   };
 
@@ -562,7 +567,7 @@ export default function FlowerDashboardPage() {
               <button
                 onClick={handleClearCache}
                 disabled={clearingCache}
-                className="w-full rounded-lg border border-red-500/20 bg-red-500/10 px-4 py-2.5 text-sm font-medium text-red-500 transition-colors hover:bg-red-500/20 disabled:opacity-70"
+                className="w-full rounded-lg border border-border bg-surface px-4 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-raised disabled:opacity-70"
               >
                 {clearingCache ? "Clearing…" : "Clear Ambient Cache"}
               </button>

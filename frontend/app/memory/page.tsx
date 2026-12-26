@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { FactHistory } from "@/components/fact-history";
+import { confirmAction, toastError } from "@/components/feedback";
+import { humanize } from "@/lib/errors";
 import {
   getSemanticMemories,
   getMemoryStats,
@@ -73,7 +75,7 @@ function ExpiryPanel({
       const r = await setMemoryExpiry(m.id, when ? when.toISOString() : null);
       onChanged({ ...m, expires_at: r.expires_at, expiry_source: r.expiry_source });
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't save that. Try again.");
+      setError(humanize(e, "Couldn't save that. Try again."));
     } finally {
       setBusy(false);
     }
@@ -223,12 +225,19 @@ function FactCard({
   }
 
   async function forget() {
-    if (!confirm("Forget this memory? This can't be undone.")) return;
+    const ok = await confirmAction({
+      title: "Forget this memory?",
+      body: "Ember stops knowing it, everywhere. This can't be undone.",
+      confirmLabel: "Forget",
+      danger: true,
+    });
+    if (!ok) return;
     setBusy(true);
     try {
       await deleteMemoryFact(m.id);
       onRemoved(m.id);
-    } catch {
+    } catch (e) {
+      toastError(e, "Couldn't forget that memory. Try again.");
       setBusy(false);
     }
   }
@@ -394,7 +403,7 @@ export default function FactsPage() {
         setMemories(mems);
         setStats(st);
       })
-      .catch(() => alive && setError("Couldn't reach Ember's memory. Is the backend running?"));
+      .catch((e) => alive && setError(humanize(e, "Couldn't load your memories. Try again in a moment.")));
     // Secondary surfaces: the page works without any of them.
     getLatestReflection().then((r) => alive && setReflection(r.reflection)).catch(() => {});
     getRevisions().then((r) => alive && setPendingChanges(r.length)).catch(() => {});

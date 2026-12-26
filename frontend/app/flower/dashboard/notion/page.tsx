@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import { getNotionDashboardData, NotionDashboardData } from "@/lib/api";
+import { humanize } from "@/lib/errors";
 
 export default function NotionDashboardPage() {
   const [data, setData] = useState<NotionDashboardData | null>(null);
@@ -15,12 +16,12 @@ export default function NotionDashboardPage() {
       setLoading(true);
       const result = await getNotionDashboardData();
       if (result.error) {
-        setError(result.error);
+        setError(humanize(result.error, "Notion didn't answer. Check the connection and try again."));
       } else {
         setData(result);
       }
-    } catch (e: any) {
-      setError(e.message || "Failed to load Notion data.");
+    } catch (e) {
+      setError(humanize(e, "Couldn't load your Notion workspace. Try again."));
     } finally {
       setLoading(false);
     }
@@ -47,11 +48,11 @@ export default function NotionDashboardPage() {
         <Link href="/flower/dashboard" className="mb-6 inline-flex items-center gap-2 text-sm text-faint transition-colors hover:text-foreground">
           &larr; Back to Dashboard
         </Link>
-        <div className="rounded-2xl border border-red-500/20 bg-red-500/5 p-8 text-center max-w-lg mx-auto mt-20">
-          <h2 className="text-lg font-medium text-red-500 mb-2">Notion Connection Error</h2>
-          <p className="text-sm text-muted mb-6">{error || "Could not retrieve data."}</p>
-          <button onClick={fetchData} className="px-4 py-2 bg-raised rounded-lg text-sm text-foreground hover:bg-surface">
-            Try Again
+        <div className="rounded-2xl border border-border bg-surface p-8 text-center max-w-lg mx-auto mt-20">
+          <h2 className="font-display text-lg font-medium tracking-tight text-foreground mb-2">Notion isn&apos;t answering</h2>
+          <p className="text-sm text-muted mb-6">{error || "Couldn't load your Notion workspace."}</p>
+          <button onClick={fetchData} className="px-4 py-2 bg-raised rounded-lg text-sm text-foreground hover:bg-overlay">
+            Try again
           </button>
         </div>
       </main>

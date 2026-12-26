@@ -9,6 +9,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { AuthCard, AuthError, authButton, authInput } from "@/components/auth-card";
 import { requestPasswordReset } from "@/lib/api";
+import { humanize } from "@/lib/errors";
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
@@ -24,7 +25,7 @@ export default function ForgotPasswordPage() {
       await requestPasswordReset(email.trim());
       setSentTo(email.trim());
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong. Try again.");
+      setError(humanize(err, "Something went wrong. Try again."));
     } finally {
       setBusy(false);
     }

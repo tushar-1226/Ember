@@ -17,6 +17,7 @@ import {
   type WorkspaceEntry,
 } from "@/lib/api";
 import { loadProfile } from "@/lib/preferences";
+import { OFFLINE_MESSAGE, humanize } from "@/lib/errors";
 
 /* --------------------------------------------------------------------------
  * Ember Code — an agentic coding console in Ember's monochrome system.
@@ -372,15 +373,15 @@ export default function EmberCodePage() {
         } else if ("error" in e) {
           setMessages((m) => {
             const copy = [...m];
-            copy[copy.length - 1] = { ...copy[copy.length - 1], content: "Something went wrong reaching Ember." };
+            copy[copy.length - 1] = { ...copy[copy.length - 1], content: "Ember couldn't finish that. Try again in a moment." };
             return copy;
           });
         }
       });
-    } catch {
+    } catch (err) {
       setMessages((m) => {
         const copy = [...m];
-        copy[copy.length - 1] = { ...copy[copy.length - 1], content: "Couldn't reach the backend. Is it running on :8080?" };
+        copy[copy.length - 1] = { ...copy[copy.length - 1], content: humanize(err, OFFLINE_MESSAGE) };
         return copy;
       });
     } finally {

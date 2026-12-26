@@ -25,6 +25,7 @@ import {
   type OnboardingStatus,
 } from "@/lib/api";
 import { daysFromToday, dueLabel } from "@/lib/commitments";
+import { humanize } from "@/lib/errors";
 
 function greeting(d: Date) {
   const h = d.getHours();
@@ -107,7 +108,7 @@ export default function TodayPage() {
         setLoadedAt(new Date());
         setError(null);
       })
-      .catch(() => setError("Couldn't put today's brief together. Is the backend running?"));
+      .catch((e) => setError(humanize(e, "Couldn't put today's brief together. Try again in a moment.")));
   }, []);
 
   useEffect(() => {

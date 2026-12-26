@@ -25,6 +25,8 @@ import {
   type EntitySummary,
 } from "@/lib/api";
 import { parseUtc, shortDate } from "@/lib/memory-format";
+import { confirmAction } from "@/components/feedback";
+import { humanize } from "@/lib/errors";
 
 const KINDS: EntityKind[] = ["person", "place", "org", "project", "thing", "topic"];
 const KIND_LABEL: Record<EntityKind, string> = {
@@ -95,7 +97,7 @@ export default function EntityPage() {
       await fn();
       if (done) setNotice(done);
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Couldn't do that. Try again.");
+      setNotice(humanize(err, "Couldn't do that. Try again."));
     } finally {
       setBusy(false);
     }
@@ -383,8 +385,14 @@ export default function EntityPage() {
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => {
-                    if (!confirm(`Remove ${e.name} from the graph? The memories that mention it are kept.`)) return;
+                  onClick={async () => {
+                    const ok = await confirmAction({
+                      title: `Remove ${e.name} from the graph?`,
+                      body: "The memories that mention it are kept.",
+                      confirmLabel: "Remove",
+                      danger: true,
+                    });
+                    if (!ok) return;
                     run(async () => {
                       await deleteEntity(e.id);
                       router.replace("/memory/graph");

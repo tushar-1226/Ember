@@ -8,6 +8,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { AppPage } from "@/components/app-page";
+import { confirmAction, toastError } from "@/components/feedback";
+import { humanize } from "@/lib/errors";
 import {
   deleteCheckin,
   getWellbeing,
@@ -102,7 +104,7 @@ function CheckinForm({ day, existing, onSaved }: { day: string; existing: Checki
       setMessage("Saved.");
       onSaved();
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : "Couldn't save that.");
+      setMessage(humanize(err, "Couldn't save that."));
     } finally {
       setBusy(false);
     }
@@ -305,12 +307,17 @@ export default function WellbeingPage() {
   const days = useMemo(() => (data ? lastNDays(data.today, 30) : []), [data]);
 
   async function remove(day: string) {
-    if (!confirm(`Delete the check-in for ${dayLabel(day)}?`)) return;
+    const ok = await confirmAction({
+      title: `Delete the check-in for ${dayLabel(day)}?`,
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await deleteCheckin(day);
       load();
-    } catch {
-      /* stays */
+    } catch (e) {
+      toastError(e, "Couldn't delete that check-in. Try again.");
     }
   }
 

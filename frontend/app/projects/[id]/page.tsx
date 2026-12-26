@@ -22,6 +22,8 @@ import {
   type ModelKey,
 } from "@/lib/api";
 import { ChatMessageItem, toChatMsgs, type ChatMsg } from "@/components/chat-message";
+import { toast, toastError } from "@/components/feedback";
+import { OFFLINE_MESSAGE, humanize } from "@/lib/errors";
 
 
 export default function ProjectDetailView({ params }: { params: Promise<{ id: string }> }) {
@@ -51,7 +53,7 @@ export default function ProjectDetailView({ params }: { params: Promise<{ id: st
   const toggleRecording = () => {
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      alert("Speech recognition is not supported in this browser.");
+      toast("Voice input doesn't work in this browser. Try Chrome or Edge.");
       return;
     }
 
@@ -78,7 +80,9 @@ export default function ProjectDetailView({ params }: { params: Promise<{ id: st
         setModel((cur) => chooseModel(list, cur || localStorage.getItem("ember_default_model")));
       })
       .catch(() => setModels([]));
-    getProject(projectId).then(setProject).catch(console.error);
+    getProject(projectId)
+      .then(setProject)
+      .catch((e) => toastError(e, "Couldn't open this project. Try again."));
   }, [projectId]);
 
   // Load a chat when it's opened: not after every reply, which would race a
@@ -92,7 +96,7 @@ export default function ProjectDetailView({ params }: { params: Promise<{ id: st
     setEditing(null);
     getChatHistory(activeThreadId)
       .then((history) => setMessages(toChatMsgs(history)))
-      .catch(console.error);
+      .catch((e) => toastError(e, "Couldn't load this chat. Try again."));
   }, [activeThreadId]);
 
   // Esc stops a reply that's still coming.
@@ -154,12 +158,12 @@ export default function ProjectDetailView({ params }: { params: Promise<{ id: st
         },
         controller.signal,
       );
-    } catch {
+    } catch (err) {
       if (controller.signal.aborted) {
         // Keep what arrived; the server saves the same text as a stopped reply.
         patchLast((m) => ({ ...m, stopped: true }));
       } else {
-        patchLast(() => ({ role: "assistant", content: "Couldn't reach Ember. Check your connection and try again." }));
+        patchLast(() => ({ role: "assistant", content: humanize(err, OFFLINE_MESSAGE) }));
       }
     } finally {
       abortRef.current = null;
@@ -253,7 +257,7 @@ export default function ProjectDetailView({ params }: { params: Promise<{ id: st
       <div className="flex items-center justify-between px-2 pb-2">
         <div className="flex gap-2">
           <button 
-            className={`p-2 transition-colors rounded-full hover:bg-surface ${isRecording ? 'text-red-500 animate-pulse' : 'text-muted hover:text-foreground'}`}
+            className={`p-2 transition-colors rounded-full hover:bg-surface ${isRecording ? 'text-accent animate-pulse' : 'text-muted hover:text-foreground'}`}
             onClick={toggleRecording}
             title="Voice typing"
           >
@@ -389,7 +393,7 @@ export default function ProjectDetailView({ params }: { params: Promise<{ id: st
                                 e.stopPropagation();
                                 setChatToDelete(c.id);
                               }}
-                              className="text-muted hover:text-red-400 p-1.5 rounded-md hover:bg-red-400/10 transition-colors opacity-0 group-hover:opacity-100"
+                              className="text-muted hover:text-foreground p-1.5 rounded-md hover:bg-raised transition-colors opacity-0 group-hover:opacity-100"
                               aria-label="Delete chat"
                             >
                               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -498,8 +502,7 @@ export default function ProjectDetailView({ params }: { params: Promise<{ id: st
                         setChats(chats.filter(chat => chat.id !== chatToDelete));
                         setChatToDelete(null);
                       } catch (err) {
-                        console.error(err);
-                        alert("Failed to delete chat.");
+                        toastError(err, "Couldn't delete that chat. Try again.");
                       }
                     }}
                     className="px-4 py-2 rounded-xl text-sm font-medium text-void bg-ember-amber hover:bg-ember-gold transition-colors"

@@ -22,6 +22,7 @@ import {
   type WeeklyReviewOverview,
 } from "@/lib/api";
 import { notifyLoopsChanged } from "@/lib/commitments";
+import { humanize } from "@/lib/errors";
 
 type Draft = { text: string; commit: boolean };
 const EMPTY_DRAFTS: Draft[] = [
@@ -158,7 +159,7 @@ export default function WeeklyReviewPage() {
       setClear(o.to_clear);
       notifyLoopsChanged();
     } catch (e) {
-      setSaveError(e instanceof Error ? e.message : "Couldn't save. Try again.");
+      setSaveError(humanize(e, "Couldn't save. Try again."));
     } finally {
       setSaving(false);
     }

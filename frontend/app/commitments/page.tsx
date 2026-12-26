@@ -11,6 +11,7 @@ import { AppPage } from "@/components/app-page";
 import { CommitmentRow } from "@/components/commitment-row";
 import { createLoop, getLoops, type OpenLoop } from "@/lib/api";
 import { dueGroup, duePresets, endOfLocalDay, notifyLoopsChanged, type DueGroup } from "@/lib/commitments";
+import { humanize } from "@/lib/errors";
 
 const GROUPS: { key: DueGroup; label: string }[] = [
   { key: "overdue", label: "Overdue" },
@@ -38,7 +39,7 @@ function AddCommitment({ onAdded }: { onAdded: (l: OpenLoop) => void }) {
       setText("");
       setDue(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't add that.");
+      setError(humanize(err, "Couldn't add that."));
     } finally {
       setBusy(false);
     }

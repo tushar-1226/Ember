@@ -20,6 +20,8 @@ import {
 } from "@/lib/api";
 import { endOfLocalDay } from "@/lib/commitments";
 import { shortDate } from "@/lib/memory-format";
+import { confirmAction, toastError } from "@/components/feedback";
+import { humanize } from "@/lib/errors";
 
 const LOOK_BACK: { label: string; months: number | null }[] = [
   { label: "1 month", months: 1 },
@@ -85,7 +87,7 @@ function NewDecisionForm({ onCreated }: { onCreated: (d: Decision) => void }) {
       setExpected("");
       setConfidence(70);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't save that.");
+      setError(humanize(err, "Couldn't save that."));
     } finally {
       setBusy(false);
     }
@@ -233,12 +235,19 @@ function DecisionCard({
   const reviewed = d.status === "reviewed";
 
   async function remove() {
-    if (!confirm("Delete this decision? Anything Ember remembered from it is deleted too.")) return;
+    const ok = await confirmAction({
+      title: "Delete this decision?",
+      body: "Anything Ember remembered from it is deleted too.",
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
     setBusy(true);
     try {
       await deleteDecision(d.id);
       onRemove(d.id);
-    } catch {
+    } catch (e) {
+      toastError(e, "Couldn't delete that decision. Try again.");
       setBusy(false);
     }
   }

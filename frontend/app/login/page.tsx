@@ -5,10 +5,13 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { GoogleSignIn } from "@/components/google-sign-in";
+import { AuthError } from "@/components/auth-card";
+import { OFFLINE_MESSAGE, humanize } from "@/lib/errors";
 
 /** What went wrong, from the codes Auth.js puts on the URL or returns. */
 function signInMessage(error: string | null | undefined, code?: string | null): string {
   if (code === "rate_limited") return "Too many wrong passwords for this account. Try again in a few minutes.";
+  if (code === "unreachable") return OFFLINE_MESSAGE;
   if (error === "AccessDenied") return "Google didn't confirm that email address, so it can't sign in here.";
   if (error === "CredentialsSignin") return "Invalid email or password. Please try again.";
   return "Couldn't sign you in. Please try again.";
@@ -67,7 +70,7 @@ export default function LoginPage() {
         router.push(safeCallbackUrl());
       }
     } catch (err) {
-      console.error(err);
+      setError(humanize(err, "Couldn't sign you in. Please try again."));
       setIsLoading(false);
     }
   };
@@ -118,12 +121,8 @@ export default function LoginPage() {
         </div>
 
         {error && (
-          <motion.div
-            initial={{ opacity: 0, y: -10 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="mb-6 rounded-xl border border-red-500/20 bg-red-500/10 p-4 text-sm text-red-400 text-center"
-          >
-            {error}
+          <motion.div initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }}>
+            <AuthError>{error}</AuthError>
           </motion.div>
         )}
 

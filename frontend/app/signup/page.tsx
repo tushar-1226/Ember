@@ -6,6 +6,8 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { registerAccount } from "@/lib/api";
 import { GoogleSignIn } from "@/components/google-sign-in";
+import { humanize } from "@/lib/errors";
+import { AuthError } from "@/components/auth-card";
 
 export default function SignupPage() {
   const router = useRouter();
@@ -35,7 +37,7 @@ export default function SignupPage() {
       }
       router.push("/welcome");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not create account.");
+      setError(humanize(err, "Could not create account."));
       setIsLoading(false);
     }
   };
@@ -86,12 +88,8 @@ export default function SignupPage() {
         </div>
 
         {error && (
-          <motion.div
-            initial={{ opacity: 0, y: -10 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="mb-6 rounded-xl border border-red-500/20 bg-red-500/10 p-4 text-sm text-red-400 text-center"
-          >
-            {error}
+          <motion.div initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }}>
+            <AuthError>{error}</AuthError>
           </motion.div>
         )}
 

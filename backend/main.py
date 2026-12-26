@@ -3100,7 +3100,7 @@ async def spotify_start(user_id: str = Depends(get_current_user)):
     backend_url = os.getenv("BACKEND_URL", "http://localhost:8080")
     redirect_uri = f"{backend_url}/auth/spotify/callback"
     if not client_id:
-        raise HTTPException(status_code=500, detail="SPOTIFY_CLIENT_ID not set in .env")
+        raise HTTPException(status_code=503, detail="Spotify isn't available on this Ember yet.")
 
     scope = "user-read-recently-played"
     query = urllib.parse.urlencode({

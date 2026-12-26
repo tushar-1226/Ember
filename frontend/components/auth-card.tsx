@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { InlineError } from "@/components/feedback";
 
 /** The centred card the signed-out pages (forgot and reset password) share. */
 export function AuthCard({ title, subtitle, children }: { title: string; subtitle?: string; children: React.ReactNode }) {
@@ -29,10 +30,7 @@ export const authInput =
 export const authButton =
   "mt-2 rounded-xl bg-ember-amber px-4 py-3 text-sm font-medium text-void transition-opacity hover:opacity-90 disabled:opacity-70";
 
+/** A sign-in form's error, in Ember's inline style. */
 export function AuthError({ children }: { children: React.ReactNode }) {
-  return (
-    <div role="alert" className="mb-6 rounded-xl border border-red-500/20 bg-red-500/10 p-4 text-center text-sm text-red-400">
-      {children}
-    </div>
-  );
+  return <InlineError className="mb-6">{children}</InlineError>;
 }

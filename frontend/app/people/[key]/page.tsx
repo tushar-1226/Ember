@@ -8,6 +8,8 @@ import { createLoop, deleteMemoryFact, findEntity, forgetPerson, getPerson, rena
 import { duePresets, notifyLoopsChanged } from "@/lib/commitments";
 import { shortDate } from "@/lib/memory-format";
 import { birthdayLabel, sinceLabel } from "@/lib/people";
+import { confirmAction } from "@/components/feedback";
+import { humanize } from "@/lib/errors";
 
 export default function PersonPage() {
   const params = useParams<{ key: string }>();
@@ -40,7 +42,7 @@ export default function PersonPage() {
       notifyLoopsChanged();
       setNotice(`Added "Reach out to ${person.name}" to your commitments for tomorrow.`);
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : "Couldn't add that.");
+      setNotice(humanize(e, "Couldn't add that."));
     } finally {
       setBusy(false);
     }
@@ -63,7 +65,13 @@ export default function PersonPage() {
 
   async function forget() {
     if (!person) return;
-    if (!confirm(`Forget everything Ember knows about ${person.name}? This can't be undone.`)) return;
+    const ok = await confirmAction({
+      title: `Forget everything about ${person.name}?`,
+      body: "Every memory Ember has about them goes. This can't be undone.",
+      confirmLabel: "Forget",
+      danger: true,
+    });
+    if (!ok) return;
     setBusy(true);
     try {
       await forgetPerson(person.key);

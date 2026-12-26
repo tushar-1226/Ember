@@ -20,6 +20,11 @@ class RateLimited extends CredentialsSignin {
   code = "rate_limited";
 }
 
+/** The backend didn't answer, so the password was never checked. */
+class Unreachable extends CredentialsSignin {
+  code = "unreachable";
+}
+
 const providers: Provider[] = [
   Credentials({
     name: "Credentials",
@@ -37,10 +42,11 @@ const providers: Provider[] = [
           body: JSON.stringify({ email: credentials.email, password: credentials.password }),
         });
       } catch (err) {
-        console.error("Backend login request failed:", err);
-        return null;
+        console.warn("Backend login request failed:", err);
+        throw new Unreachable();
       }
       if (res.status === 429) throw new RateLimited();
+      if (res.status >= 500) throw new Unreachable();
       if (!res.ok) return null;
       const user = await res.json();
       return { id: user.id, email: user.email };

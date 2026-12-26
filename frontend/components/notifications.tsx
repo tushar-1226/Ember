@@ -13,13 +13,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { getNotifications, markNotificationsRead, type AppNotification } from "@/lib/api";
 import { pushState, PUSH_CHANGED, syncTimeZone } from "@/lib/push";
+import { toast } from "@/components/feedback";
 
 const POLL_MS = 60_000;
 
 export function useNotifications(account: string | null) {
   const [items, setItems] = useState<AppNotification[]>([]);
   const [unread, setUnread] = useState(0);
-  const [toast, setToast] = useState<AppNotification | null>(null);
   const seen = useRef<Set<string> | null>(null);
   const pushedHere = useRef(false);
 
@@ -31,7 +31,9 @@ export function useNotifications(account: string | null) {
       const ids = new Set(data.items.map((n) => n.id));
       if (seen.current) {
         const fresh = data.items.find((n) => !n.read && !seen.current!.has(n.id));
-        if (fresh && !pushedHere.current && document.visibilityState === "visible") setToast(fresh);
+        if (fresh && !pushedHere.current && document.visibilityState === "visible") {
+          toast(fresh.body, { title: fresh.title, href: fresh.url || "/commitments", tone: "done", duration: 10_000 });
+        }
       }
       seen.current = ids; // the first load sets the baseline: no toast for old ones
     } catch {
@@ -70,9 +72,7 @@ export function useNotifications(account: string | null) {
     }
   }, [unread, refresh]);
 
-  const dismissToast = useCallback(() => setToast(null), []);
-
-  return { items, unread, toast, dismissToast, markAllRead, refresh };
+  return { items, unread, markAllRead, refresh };
 }
 
 function timeAgo(iso: string | null, now = Date.now()): string {
@@ -204,41 +204,6 @@ export function NotificationBell({
           )}
         </div>
       )}
-    </div>
-  );
-}
-
-export function NotificationToast({ note, onClose }: { note: AppNotification | null; onClose: () => void }) {
-  useEffect(() => {
-    if (!note) return;
-    const t = setTimeout(onClose, 10_000);
-    return () => clearTimeout(t);
-  }, [note, onClose]);
-
-  if (!note) return null;
-  return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="fixed bottom-5 right-5 z-[60] flex w-80 gap-3 rounded-xl border border-border bg-surface px-4 py-3 shadow-lg"
-    >
-      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden />
-      <Link
-        href={note.url && note.url.startsWith("/") && !note.url.startsWith("//") ? note.url : "/commitments"}
-        onClick={onClose}
-        className="min-w-0 flex-1"
-      >
-        <p className="text-[13px] font-medium text-foreground">{note.title}</p>
-        <p className="mt-0.5 text-[13px] leading-snug text-muted">{note.body}</p>
-      </Link>
-      <button
-        type="button"
-        onClick={onClose}
-        aria-label="Dismiss"
-        className="self-start font-mono text-[10px] uppercase tracking-widest text-faint hover:text-foreground"
-      >
-        close
-      </button>
     </div>
   );
 }

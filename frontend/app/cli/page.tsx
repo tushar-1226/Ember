@@ -14,6 +14,8 @@ import { motion } from "framer-motion";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
+import { humanize } from "@/lib/errors";
+import { InlineError } from "@/components/feedback";
 
 import {
   getCliAuthRequest,
@@ -51,7 +53,7 @@ function CliAuthPanel() {
       setRequest(await getCliAuthRequest(value));
     } catch (e) {
       setRequest(null);
-      setError(e instanceof Error ? e.message : "Couldn't look up that code.");
+      setError(humanize(e, "Couldn't look up that code."));
     } finally {
       setBusy(false);
     }
@@ -70,7 +72,7 @@ function CliAuthPanel() {
       await resolveCliAuthRequest(request.user_code, approve);
       setOutcome(approve ? "approved" : "denied");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't complete that.");
+      setError(humanize(e, "Couldn't complete that."));
     } finally {
       setBusy(false);
     }
@@ -140,9 +142,7 @@ function CliAuthPanel() {
         </p>
 
         {error && (
-          <p className="mt-4 rounded-xl border border-red-500/20 bg-red-500/10 p-3 text-center text-sm text-red-400">
-            {error}
-          </p>
+          <InlineError className="mt-4">{error}</InlineError>
         )}
 
         <div className="mt-6 flex gap-3">
@@ -196,9 +196,7 @@ function CliAuthPanel() {
         />
 
         {error && (
-          <p className="rounded-xl border border-red-500/20 bg-red-500/10 p-3 text-center text-sm text-red-400">
-            {error}
-          </p>
+          <InlineError>{error}</InlineError>
         )}
 
         <button

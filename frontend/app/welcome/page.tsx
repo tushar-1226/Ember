@@ -121,7 +121,7 @@ export default function WelcomePage() {
       setResult(r);
       setStep(STEPS);
     } catch {
-      setError("Couldn't save that. Check that Ember's backend is running, then try again.");
+      setError("Couldn't save that. Check your connection and try again.");
     } finally {
       setSaving(false);
     }

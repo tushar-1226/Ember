@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
+import { humanize } from "@/lib/errors";
 import {
   getEntities,
   getEntityNeighbors,
@@ -152,7 +153,7 @@ export default function GraphPage() {
       loadList();
       if (selected) start(selected);
     } catch (e) {
-      setScan({ busy: false, note: e instanceof Error ? e.message : "Couldn't read your memories just now." });
+      setScan({ busy: false, note: humanize(e, "Couldn't read your memories just now.") });
     }
   }
 

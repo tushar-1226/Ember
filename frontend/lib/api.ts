@@ -4,6 +4,8 @@
  * NEXT_PUBLIC_API_URL (defaults to the local backend on :8080).
  */
 
+import { EmberError, GENERIC_MESSAGE, errorFromResponse, isAbort, networkError } from "@/lib/errors";
+
 export const API_BASE =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "http://localhost:8080";
 
@@ -39,17 +41,27 @@ async function authHeaders(extra?: Record<string, string>): Promise<Record<strin
 /** Shared fetch wrapper: attaches the bearer token and redirects to /login on 401. */
 async function authFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = await authHeaders(init.headers as unknown as Record<string, string> | undefined);
-  const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  const res = await publicFetch(`${API_BASE}${path}`, { ...init, headers });
   if (res.status === 401) {
     await handleUnauthorized();
-    throw new Error("Session expired. Please sign in again.");
+    throw new EmberError("Your session ended. Sign in again to continue.", 401);
   }
   return res;
 }
 
+/** fetch, with a failure to reach the server turned into a message for people. */
+async function publicFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (e) {
+    if (isAbort(e)) throw e;
+    throw networkError();
+  }
+}
+
 async function getJSON<T>(path: string): Promise<T> {
   const res = await authFetch(path, { cache: "no-store" });
-  if (!res.ok) throw new Error(`GET ${path} failed: ${res.status}`);
+  if (!res.ok) throw await errorFromResponse(res);
   return res.json() as Promise<T>;
 }
 
@@ -59,7 +71,7 @@ async function postJSON<T>(path: string, body: unknown): Promise<T> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`POST ${path} failed: ${res.status}`);
+  if (!res.ok) throw await errorFromResponse(res);
   return res.json() as Promise<T>;
 }
 
@@ -113,34 +125,31 @@ export const updateMyProfile = (update: Partial<{ display_name: string; reply_st
 /** Registers a new account. Throws with the backend's own message on failure
  * (duplicate email, weak password, etc.) so the signup form can show it as-is. */
 export async function registerAccount(email: string, password: string): Promise<{ id: string; email: string }> {
-  const res = await fetch(`${API_BASE}/auth/register`, {
+  const res = await publicFetch(`${API_BASE}/auth/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ email, password }),
   });
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    throw new Error(body?.detail || "Could not create account.");
-  }
+  if (!res.ok) throw await errorFromResponse(res, "Couldn't create your account. Try again.");
   return res.json();
 }
 
 /** Permanently deletes the signed-in account and everything it owns. Irreversible. */
 export async function deleteAccount(): Promise<void> {
   const res = await authFetch("/users/me", { method: "DELETE" });
-  if (!res.ok) throw new Error(`delete account failed: ${res.status}`);
+  if (!res.ok) throw await errorFromResponse(res, "Couldn't delete your account. Try again.");
 }
 
 /** Wipes every stored memory (semantic facts + procedural workflows) for this user. Irreversible. */
 export async function clearAllMemory(): Promise<void> {
   const res = await authFetch("/memory/clear", { method: "DELETE" });
-  if (!res.ok) throw new Error(`clear memory failed: ${res.status}`);
+  if (!res.ok) throw await errorFromResponse(res, "Couldn't clear your memory. Try again.");
 }
 
 /** Downloads everything Ember remembers about this user as a JSON file. */
 export async function exportUserData(): Promise<Blob> {
   const res = await authFetch("/export/data");
-  if (!res.ok) throw new Error(`data export failed: ${res.status}`);
+  if (!res.ok) throw await errorFromResponse(res, "Couldn't export your data. Try again.");
   return res.blob();
 }
 
@@ -160,7 +169,7 @@ export async function importUserData(file: File): Promise<ImportSummary> {
   try {
     bundle = JSON.parse(text);
   } catch {
-    throw new Error("That file isn't valid JSON.");
+    throw new EmberError("That file isn't an Ember export. Choose the file Ember downloaded for you.");
   }
   const res = await postJSON<{ status: string; imported: ImportSummary }>("/import/data", bundle);
   return res.imported;
@@ -320,7 +329,7 @@ export const getMemoryFacts = (sessionId?: string) =>
   );
 export async function deleteMemoryFact(id: string): Promise<void> {
   const res = await authFetch(`/memory/facts/${id}`, { method: "DELETE" });
-  if (!res.ok) throw new Error(`delete memory fact failed: ${res.status}`);
+  if (!res.ok) throw await errorFromResponse(res, "Couldn't forget that memory. Try again.");
 }
 
 // ---------------------------------------------------------------------------
@@ -506,10 +515,7 @@ async function sendLoop(path: string, method: "POST" | "PATCH", body: unknown): 
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!res.ok) {
-    const detail = await res.json().catch(() => null);
-    throw new Error(detail?.detail || `${method} ${path} failed: ${res.status}`);
-  }
+  if (!res.ok) throw await errorFromResponse(res);
   return res.json() as Promise<OpenLoop>;
 }
 
@@ -576,10 +582,7 @@ async function sendJSON<T>(path: string, method: "PUT" | "PATCH" | "POST" | "DEL
     headers: body === undefined ? undefined : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!res.ok) {
-    const detail = await res.json().catch(() => null);
-    throw new Error(detail?.detail || `${method} ${path} failed: ${res.status}`);
-  }
+  if (!res.ok) throw await errorFromResponse(res);
   return res.json() as Promise<T>;
 }
 
@@ -787,7 +790,7 @@ export const rewindChatForEdit = (threadId: string, userIndex: number) =>
 
 export async function deleteChat(id: string): Promise<void> {
   const res = await authFetch(`/chats/${id}`, { method: "DELETE" });
-  if (!res.ok) throw new Error(`delete chat failed: ${res.status}`);
+  if (!res.ok) throw await errorFromResponse(res, "Couldn't delete that chat. Try again.");
 }
 
 /** Render the given conversation to a PDF and return it as a downloadable blob. */
@@ -800,7 +803,7 @@ export async function exportChatPdf(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ title, messages }),
   });
-  if (!res.ok) throw new Error(`pdf export failed: ${res.status}`);
+  if (!res.ok) throw await errorFromResponse(res, "Couldn't make the PDF. Try again.");
   return res.blob();
 }
 
@@ -814,7 +817,7 @@ export const createProject = (title: string, description: string = "") =>
 
 export async function deleteProject(id: string): Promise<void> {
   const res = await authFetch(`/projects/${id}`, { method: "DELETE" });
-  if (!res.ok) throw new Error(`delete project failed: ${res.status}`);
+  if (!res.ok) throw await errorFromResponse(res, "Couldn't delete that project. Try again.");
 }
 
 // ---------------------------------------------------------------------------
@@ -836,7 +839,7 @@ export async function uploadFile(
   form.append("file", file);
   form.append("session_id", sessionId);
   const res = await authFetch("/upload", { method: "POST", body: form });
-  if (!res.ok) throw new Error(`upload failed: ${res.status}`);
+  if (!res.ok) throw await errorFromResponse(res, "Couldn't upload that file. Try again.");
   return res.json() as Promise<UploadedAttachment>;
 }
 
@@ -927,7 +930,8 @@ export async function streamChat(
     body: JSON.stringify({ model_key: "nemotron", ...params }),
     signal,
   });
-  if (!res.ok || !res.body) throw new Error(`chat stream failed: ${res.status}`);
+  if (!res.ok) throw await errorFromResponse(res);
+  if (!res.body) throw new EmberError(GENERIC_MESSAGE);
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -1003,7 +1007,7 @@ export const updateFlowerSettings = (settings: FlowerSettings) =>
 
 export async function clearAmbientFeed(): Promise<void> {
   const res = await authFetch("/flower/feed", { method: "DELETE" });
-  if (!res.ok) throw new Error(`clear ambient feed failed: ${res.status}`);
+  if (!res.ok) throw await errorFromResponse(res, "Couldn't clear the feed. Try again.");
 }
 
 // ---------------------------------------------------------------------------
@@ -1019,8 +1023,8 @@ export type CliAuthRequestInfo = {
 /** Details of a pending `ember login`, so the browser can say what's asking. */
 export async function getCliAuthRequest(code: string): Promise<CliAuthRequestInfo> {
   const res = await authFetch(`/auth/cli/request?code=${encodeURIComponent(code)}`, { cache: "no-store" });
-  if (res.status === 404) throw new Error("That code has expired or doesn't exist.");
-  if (!res.ok) throw new Error(`Couldn't look up that code (${res.status}).`);
+  if (res.status === 404) throw new EmberError("That code has expired or doesn't exist.", 404);
+  if (!res.ok) throw await errorFromResponse(res, "Couldn't look up that code. Try again.");
   return res.json();
 }
 
@@ -1037,8 +1041,8 @@ export async function resolveCliAuthRequest(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ user_code: userCode, approve }),
   });
-  if (res.status === 404) throw new Error("That code has expired or doesn't exist.");
-  if (!res.ok) throw new Error(`Couldn't complete that (${res.status}).`);
+  if (res.status === 404) throw new EmberError("That code has expired or doesn't exist.", 404);
+  if (!res.ok) throw await errorFromResponse(res, "Couldn't complete that. Try again.");
   return res.json();
 }
 
@@ -1065,15 +1069,14 @@ export async function createMcpKey(label: string, readOnly: boolean): Promise<Ne
     body: JSON.stringify({ label, read_only: readOnly }),
   });
   if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    throw new Error(body?.detail || `Couldn't create the connection (${res.status}).`);
+    throw await errorFromResponse(res, "Couldn't create the connection. Try again.");
   }
   return res.json();
 }
 
 export async function revokeApiKey(keyId: string): Promise<void> {
   const res = await authFetch(`/auth/keys/${keyId}`, { method: "DELETE" });
-  if (!res.ok) throw new Error(`revoke failed: ${res.status}`);
+  if (!res.ok) throw await errorFromResponse(res, "Couldn't remove that connection. Try again.");
 }
 
 // ---------------------------------------------------------------------------
@@ -1435,15 +1438,12 @@ export const disableCalendarExport = () => sendJSON<{ status: string }>("/calend
 // Forgot password  (no session: these run signed out)
 // ---------------------------------------------------------------------------
 async function publicPost<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await publicFetch(`${API_BASE}${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!res.ok) {
-    const detail = await res.json().catch(() => null);
-    throw new Error(detail?.detail || "Something went wrong. Try again.");
-  }
+  if (!res.ok) throw await errorFromResponse(res);
   return res.json() as Promise<T>;
 }
 

@@ -11,6 +11,7 @@ import Link from "next/link";
 import { AppPage } from "@/components/app-page";
 import { getPeople, scanPeople, type PersonSummary } from "@/lib/api";
 import { birthdayLabel, sinceLabel } from "@/lib/people";
+import { humanize } from "@/lib/errors";
 
 type Filter = "all" | "drifting" | "birthdays";
 
@@ -48,7 +49,7 @@ export default function PeoplePage() {
       );
       await load();
     } catch (e) {
-      setScanNote(e instanceof Error ? e.message : "Couldn't sort older memories.");
+      setScanNote(humanize(e, "Couldn't sort older memories."));
     } finally {
       setScanning(false);
     }

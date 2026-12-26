@@ -5,6 +5,7 @@ import { SmoothScroll } from "@/components/smooth-scroll";
 import { Nav } from "@/components/nav";
 import { AuthProvider } from "@/components/auth-provider";
 import { PreferencesApplier } from "@/components/preferences-applier";
+import { FeedbackHost } from "@/components/feedback";
 
 const display = Space_Grotesk({ subsets: ["latin"], variable: "--font-display", display: "swap" });
 const geistSans = Geist({ subsets: ["latin"], variable: "--font-geist-sans", display: "swap" });
@@ -30,6 +31,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
           <Nav />
           <SmoothScroll>{children}</SmoothScroll>
         </AuthProvider>
+        <FeedbackHost />
       </body>
     </html>
   );

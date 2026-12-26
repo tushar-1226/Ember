@@ -18,6 +18,7 @@ mermaid.initialize({
 
 function MermaidChart({ chart }: { chart: string }) {
   const [svg, setSvg] = useState<string>('');
+  const [failed, setFailed] = useState(false);
   
   useEffect(() => {
     let mounted = true;
@@ -26,14 +27,26 @@ function MermaidChart({ chart }: { chart: string }) {
         const id = `mermaid-${Math.random().toString(36).substring(7)}`;
         const { svg } = await mermaid.render(id, chart);
         if (mounted) setSvg(svg);
-      } catch (e: any) {
-        if (mounted) setSvg(`<div class="text-red-500 border border-red-500/20 p-4 rounded bg-red-500/10 text-sm font-mono">Error rendering chart: ${e.message}</div>`);
+      } catch {
+        // The diagram text didn't parse: show it as text instead of an error.
+        if (mounted) setFailed(true);
       }
     };
     renderChart();
     return () => { mounted = false; };
   }, [chart]);
   
+  if (failed) {
+    return (
+      <div className="my-4 rounded-2xl border border-border-soft bg-surface/30 p-4">
+        <p className="mb-2 font-mono text-[10px] uppercase tracking-widest text-faint">
+          This diagram couldn&apos;t be drawn, so here is what it says
+        </p>
+        <pre className="overflow-x-auto whitespace-pre-wrap text-[13px] leading-relaxed text-muted">{chart}</pre>
+      </div>
+    );
+  }
+
   if (!svg) return <div className="animate-pulse bg-surface/50 h-32 w-full rounded-xl my-4 border border-border-soft"></div>;
   
   return (
